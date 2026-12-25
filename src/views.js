@@ -2,11 +2,14 @@
 // so neither the big screen nor an opponent's phone can leak them.
 
 function common(game) {
-  const { phase, setNo, round, config, deadline, order, bench, pairs } = game;
+  const { phase, setNo, round, beat, queueLength, config, deadline, order, bench, pairs } = game;
   return {
     phase,
     setNo,
     round,
+    beat,
+    queueLength,
+    autoplay: game.autoplay(),
     config,
     isFinal: bench.size === 0 && (phase === 'pairing' ? order.length === 2 : pairs.length === 1),
     msLeft: deadline === null ? null : Math.max(0, deadline - game.now()),
@@ -18,6 +21,8 @@ function card(game, id) {
   const { name, avatar } = game.players.get(id);
   return { id, name, avatar };
 }
+
+const picked = (pair, id) => (pair.picks[id] ?? []).filter(Boolean).length;
 
 const lastRound = (game, pair) => (
   game.phase === 'reveal' && pair.last?.round === game.round ? pair.last : null);
@@ -36,7 +41,7 @@ export function hostView(game) {
       winner: pair.winner,
       walkover: pair.walkover,
       decided: game.decided(pair),
-      ready: { a: pair.a in pair.picks, b: pair.b in pair.picks }, // whether, never what
+      picked: { a: picked(pair, pair.a), b: picked(pair, pair.b) }, // how many, never what
       last: lastRound(game, pair),
     })),
     allDecided: game.pairs.length > 0 && game.allDecided(),
@@ -49,7 +54,7 @@ export function playerView(game, token) {
   const p = game.byToken(token);
   if (!p) return { ...common(game), me: null, blocker: game.joinBlocker(token) };
 
-  const view = { ...common(game), me: card(game, p.id), opponent: null, marks: [], pick: null, outcome: null };
+  const view = { ...common(game), me: card(game, p.id), opponent: null, marks: [], picks: [], outcome: null };
   if (game.phase === 'champion') {
     view.status = game.champion === p.id ? 'champion' : 'finished';
   } else if (game.bench.has(p.id)) {
@@ -69,7 +74,7 @@ export function playerView(game, token) {
     view.walkover = pair.walkover;
     view.opponent = card(game, pair[theirs]);
     view.marks = pair.marks.map((id) => id === p.id);
-    view.pick = pair.picks[p.id] ?? null;
+    view.picks = pair.picks[p.id] ?? [];
     const last = lastRound(game, pair);
     if (last) {
       view.outcome = {

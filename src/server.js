@@ -11,7 +11,9 @@ const HOST_KEY = process.env.HOST_KEY || randomBytes(4).toString('hex');
 const game = new Game({
   config: {
     secondsPerRound: Number(process.env.SECONDS_PER_ROUND) || DEFAULT_CONFIG.secondsPerRound,
+    secondsPerQueue: Number(process.env.SECONDS_PER_QUEUE) || DEFAULT_CONFIG.secondsPerQueue,
     shakeMs: Number(process.env.SHAKE_MS) || DEFAULT_CONFIG.shakeMs,
+    revealMs: Number(process.env.REVEAL_MS) || DEFAULT_CONFIG.revealMs,
   },
 });
 const hosts = new Set(); // sockets showing the big screen
@@ -67,6 +69,7 @@ function changed() {
 
 const HOST_ACTIONS = {
   setMaxPlayers: (m) => game.setMaxPlayers(m.value),
+  configure: (m) => game.configure(m),
   sitOut: (m) => game.sitOut(m.id),
   sitOutRandom: () => game.sitOutRandom(),
   bringBack: (m) => game.bringBack(m.id),
@@ -107,7 +110,7 @@ function handlePlayer(socket, message) {
   } else if (message.type === 'pick') {
     const player = game.byToken(socket.token);
     if (!player) return;
-    game.pick(player.id, message.action);
+    game.pick(player.id, message.picks);
   } else return;
   changed();
 }

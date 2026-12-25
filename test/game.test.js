@@ -14,10 +14,10 @@ function setup(count, config = {}) {
     for (const pair of game.pairs) {
       if (game.decided(pair)) continue;
       const [a, b] = choose();
-      if (a) game.pick(pair.a, a);
-      if (b) game.pick(pair.b, b);
+      if (a) game.pick(pair.a, [a].flat());
+      if (b) game.pick(pair.b, [b].flat());
     }
-    pass(game.config.secondsPerRound * 1000);
+    pass(game.deadline - time);
     pass(game.config.shakeMs);
   };
   return { game, ids, pass, play };
@@ -134,15 +134,15 @@ test('picks stay hidden until the reveal and can change until time is up', () =>
   game.start();
   game.startRound();
   const { a, b } = game.pairs[0];
-  game.pick(a, 'rock');
-  game.pick(a, 'paper');
+  game.pick(a, ['rock']);
+  game.pick(a, ['paper']);
   const { token } = game.players.get(b);
   const leaked = () => /"(rock|paper|scissors)"/.test(JSON.stringify([game.hostView(), game.playerView(token)]));
   assert.equal(leaked(), false);
   pass(10_000);
   assert.equal(game.phase, 'shake');
   assert.equal(leaked(), false);
-  assert.throws(() => game.pick(b, 'rock'), /Time is up/);
+  assert.throws(() => game.pick(b, ['rock']), /Time is up/);
   pass(2400);
   assert.equal(game.hostView().pairs[0].last.a, 'paper');
 });
@@ -185,18 +185,126 @@ test('removing someone mid-round sends the opponent through', () => {
   assert.equal(game.champion, one.b);
 });
 
-test('random tournaments of every size end with one champion', () => {
+test('settings change between sets, within limits', () => {
+  const { game, play } = setup(4);
+  game.configure({ roundsPerSet: 5, secondsPerRound: 20 });
+  assert.throws(() => game.configure({ roundsPerSet: 4 }), /odd/);
+  assert.throws(() => game.configure({ mode: 'chess' }), /not a way/);
+  assert.throws(() => game.configure({ secondsPerRound: '10' }), /whole number/);
+  game.configure({ secondsPerQueue: 999 });
+  assert.equal(game.config.secondsPerQueue, 60);
+  game.start();
+  game.startRound();
+  assert.equal(game.deadline, 20_000);
+  assert.throws(() => game.configure({ roundsPerSet: 1 }), /set is over/);
+  game.toLobby();
+  game.start();
+  play(aWins); play(aWins);
+  assert.equal(game.allDecided(), false, 'best of five needs three wins');
+  play(aWins);
+  assert.equal(game.allDecided(), true);
+  game.nextSet();
+  game.configure({ roundsPerSet: 1 });
+  play(aWins);
+  assert.equal(game.allDecided(), true);
+});
+
+test('a queue plays itself out and stops for the host', () => {
+  const { game, play, pass } = setup(2);
+  game.configure({ mode: 'queue' });
+  game.start();
+  play(() => [['rock', 'rock', 'paper'], ['scissors', 'paper', 'rock']]); // a, b, a
+  const [pair] = game.pairs;
+  assert.deepEqual(pair.marks, [pair.a]);
+  assert.equal(game.autoplay(), true);
+  assert.throws(() => game.startRound(), /still playing/);
+  assert.throws(() => game.nextSet(), /still playing/);
+  pass(game.config.revealMs);
+  assert.equal(game.phase, 'shake');
+  assert.equal(game.beat, 1);
+  pass(game.config.shakeMs);
+  assert.deepEqual(pair.marks, [pair.a, pair.b]);
+  pass(game.config.revealMs);
+  pass(game.config.shakeMs);
+  assert.equal(pair.winner, pair.a);
+  assert.equal(game.autoplay(), false);
+  game.nextSet();
+  assert.equal(game.phase, 'champion');
+});
+
+test('a queue stops early once every pair is decided', () => {
+  const { game, play, pass } = setup(2);
+  game.configure({ mode: 'queue' });
+  game.start();
+  play(() => [['rock', 'rock', 'rock'], ['scissors', 'scissors', 'scissors']]);
+  pass(game.config.revealMs);
+  pass(game.config.shakeMs);
+  assert.equal(game.beat, 1);
+  assert.equal(game.autoplay(), false);
+  assert.equal(game.allDecided(), true);
+});
+
+test('draws in a queue lead to a tiebreaker queue', () => {
+  const { game, play, pass } = setup(2);
+  game.configure({ mode: 'queue' });
+  game.start();
+  play(() => [['rock', 'rock', 'rock'], ['rock', 'rock', 'scissors']]);
+  for (let i = 0; i < 2; i++) { pass(game.config.revealMs); pass(game.config.shakeMs); }
+  assert.equal(game.autoplay(), false);
+  assert.equal(game.allDecided(), false);
+  play(() => [['rock'], [null]]);
+  assert.equal(game.round, 4);
+  assert.equal(game.allDecided(), true);
+});
+
+test('queued picks still to come never leave the server', () => {
+  const { game, pass } = setup(2);
+  game.configure({ mode: 'queue' });
+  game.start();
+  game.startRound();
+  const { a, b } = game.pairs[0];
+  assert.throws(() => game.pick(a, ['rock', 'rock', 'rock', 'rock']), /Pick rock/);
+  assert.throws(() => game.pick(a, 'rock'), /Pick rock/);
+  game.pick(a, ['scissors', null, 'paper']);
+  assert.equal(game.hostView().pairs[0].picked.a, 2);
+  const { token } = game.players.get(b);
+  const seen = () => JSON.stringify([game.hostView(), game.playerView(token)]);
+  assert.doesNotMatch(seen(), /"(rock|paper|scissors)"/);
+  pass(15_000);
+  pass(game.config.shakeMs);
+  assert.match(seen(), /"scissors"/);
+  assert.doesNotMatch(seen(), /"paper"/);
+});
+
+test('removing the last undecided player stops the playback', () => {
+  const { game, play } = setup(2);
+  game.configure({ mode: 'queue' });
+  game.start();
+  play(() => [['rock'], ['scissors']]);
+  assert.equal(game.autoplay(), true);
+  game.remove(game.pairs[0].b);
+  assert.equal(game.autoplay(), false);
+  assert.equal(game.pairs[0].winner, game.pairs[0].a);
+});
+
+test('random tournaments of every size, mode and length end with one champion', () => {
   const hands = ['rock', 'paper', 'scissors', null];
   const any = () => hands[Math.floor(Math.random() * 4)];
   for (let size = 2; size <= 64; size++) {
-    const { game, ids, play } = setup(size);
+    const { game, ids, play, pass } = setup(size);
+    game.configure({ mode: size % 4 < 2 ? 'live' : 'queue', roundsPerSet: [1, 3, 5, 9][size % 3] });
     if (size % 2) game.sitOutRandom();
     game.start();
     for (let guard = 0; game.phase !== 'champion'; guard++) {
       assert.ok(guard < 2000, `size ${size} never finished`);
       if (game.phase === 'pairing' && game.order.length % 2) game.sitOutRandom();
-      if (game.phase === 'reveal' && game.allDecided()) game.nextSet();
-      else play(() => [any(), any()]);
+      if (game.deadline !== null) pass(game.config.revealMs);
+      else if (game.phase === 'reveal' && game.allDecided()) game.nextSet();
+      else {
+        const { mode, roundsPerSet } = game.config;
+        const hand = () => Array.from({ length: mode === 'queue' ? roundsPerSet : 1 }, any);
+        play(() => [hand(), hand()]);
+      }
       game.hostView();
       ids.forEach((_, i) => game.playerView(`t${i}`));
     }

@@ -13,7 +13,7 @@ let server;
 
 before(async () => {
   server = spawn(process.execPath, ['src/server.js'], {
-    env: { ...process.env, PORT, HOST_KEY: KEY, SECONDS_PER_ROUND: '0.15', SHAKE_MS: '30' },
+    env: { ...process.env, PORT, HOST_KEY: KEY, SECONDS_PER_ROUND: '0.15', SECONDS_PER_QUEUE: '0.15', SHAKE_MS: '30', REVEAL_MS: '30' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await once(server.stdout, 'data');
@@ -43,8 +43,9 @@ async function until(check, what) {
 
 async function phone(token) {
   const self = await client('', ({ state, send }) => {
-    if (state.phase === 'picking' && state.status === 'playing' && !state.pick) {
-      send('pick', { action: ['rock', 'paper', 'scissors'][Math.floor(Math.random() * 3)] });
+    if (state.phase === 'picking' && state.status === 'playing' && !state.picks.length) {
+      const any = () => ['rock', 'paper', 'scissors'][Math.floor(Math.random() * 3)];
+      send('pick', { picks: Array.from({ length: state.queueLength }, any) });
     }
   });
   self.send('hello', { token });
@@ -86,10 +87,17 @@ test('a full game over sockets', async () => {
   await new Promise((resolve) => { setTimeout(resolve, 50); });
   assert.equal(host.state.phase, 'pairing');
 
+  // Set one is queued, and every later set goes round by round.
+  host.send('configure', { mode: 'queue', roundsPerSet: 5 });
+  await until(() => phones[2].state.config.mode === 'queue', 'the new settings');
+
   for (let step = 0; host.state.phase !== 'champion'; step++) {
     assert.ok(step < 200, 'the game should finish');
     const { phase, order, allDecided, setNo, round } = host.state;
-    if (phase === 'pairing' && order.length % 2) {
+    if (setNo === 2 && host.state.config.mode === 'queue') {
+      host.send('configure', { mode: 'live', roundsPerSet: 3 });
+      await until(() => host.state.config.mode === 'live', 'the switch back');
+    } else if (phase === 'pairing' && order.length % 2) {
       host.send('sitOutRandom');
       await until(() => host.state.order.length % 2 === 0, 'the sit-out');
     } else if (phase === 'reveal' && allDecided) {
@@ -97,7 +105,7 @@ test('a full game over sockets', async () => {
       await until(() => host.state.phase !== 'reveal', 'the next set');
     } else {
       host.send('startRound');
-      await until(() => host.state.phase === 'reveal' && (host.state.round !== round || host.state.setNo !== setNo), 'the reveal');
+      await until(() => host.state.phase === 'reveal' && !host.state.autoplay && (host.state.round !== round || host.state.setNo !== setNo), 'the reveal');
     }
   }
   assert.equal(phones.filter((p) => p.state.status === 'champion').length, 1);

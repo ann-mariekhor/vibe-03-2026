@@ -7,9 +7,12 @@
 //
 // Phases:
 //   lobby -> pairing -> picking -> shake -> reveal -> (picking | pairing | champion)
+//
+// In queue mode one picking phase collects several picks. Shake and reveal then
+// repeat by themselves, one beat per queued pick, before the host is back in charge.
 
 import { randomBytes } from 'node:crypto';
-import { ACTIONS, AVATARS, DEFAULT_CONFIG, PLAYER_LIMIT, judge, need } from './rules.js';
+import { ACTIONS, AVATARS, DEFAULT_CONFIG, MODES, PLAYER_LIMIT, ROUND_LIMIT, SECONDS, judge, need } from './rules.js';
 import { hostView, playerView } from './views.js';
 
 export class Game {
@@ -33,6 +36,8 @@ export class Game {
     this.phase = 'lobby';
     this.setNo = 0;
     this.round = 0;
+    this.queueLength = 1; // picks collected in the current picking phase
+    this.beat = 0; // which of those picks is being played
     this.order = []; // ids in pairing order: 0 v 1, 2 v 3, ...
     this.bench = new Set(); // ids sitting this set out
     this.pairs = [];
@@ -96,6 +101,27 @@ export class Game {
     const n = Math.round(Number(value));
     need(this.phase === 'lobby' && Number.isFinite(n), 'You can change this in the lobby.');
     this.config.maxPlayers = Math.min(PLAYER_LIMIT, Math.max(2, this.players.size, n));
+  }
+
+  /** Changes any of: mode, roundsPerSet, secondsPerRound, secondsPerQueue. */
+  configure({ mode, roundsPerSet, secondsPerRound, secondsPerQueue }) {
+    this.needBetweenSets();
+    const next = { ...this.config };
+    if (mode !== undefined) {
+      need(MODES.includes(mode), 'That is not a way to play.');
+      next.mode = mode;
+    }
+    if (roundsPerSet !== undefined) {
+      // An even number could end level, so there would be no clear winner.
+      need(Number.isInteger(roundsPerSet) && roundsPerSet % 2 === 1, 'Rounds per set must be an odd number.');
+      next.roundsPerSet = Math.min(ROUND_LIMIT, Math.max(1, roundsPerSet));
+    }
+    for (const [key, value] of Object.entries({ secondsPerRound, secondsPerQueue })) {
+      if (value === undefined) continue;
+      need(Number.isInteger(value), 'Seconds must be a whole number.');
+      next[key] = Math.min(SECONDS.max, Math.max(SECONDS.min, value));
+    }
+    this.config = next;
   }
 
   activeIds() {
@@ -245,7 +271,7 @@ export class Game {
           a: this.order[i],
           b: this.order[i + 1],
           marks: [], // winner id of each round that counted
-          picks: {}, // id -> action, this round only
+          picks: {}, // id -> list of actions, one per beat
           last: null, // how the latest round went
           winner: null,
           walkover: false,
@@ -255,12 +281,16 @@ export class Game {
       this.round = 0;
     } else {
       need(this.phase === 'reveal', 'A round is already running.');
+      need(!this.autoplay(), 'The queue is still playing out.');
       need(!this.allDecided(), 'Every pair has a winner. Go to the next set.');
     }
+    const queued = this.config.mode === 'queue';
     this.round++;
+    this.beat = 0;
+    this.queueLength = queued ? this.config.roundsPerSet : 1;
     for (const pair of this.pairs) pair.picks = {};
     this.phase = 'picking';
-    this.deadline = this.now() + this.config.secondsPerRound * 1000;
+    this.deadline = this.now() + 1000 * (queued ? this.config.secondsPerQueue : this.config.secondsPerRound);
   }
 
   nextSet() {
@@ -306,33 +336,46 @@ export class Game {
     return [...this.pairs.map((pair) => pair.winner).filter(Boolean), ...this.bench];
   }
 
-  pick(id, action) {
-    need(ACTIONS.includes(action), 'Pick rock, paper or scissors.');
+  /** True while a queue plays itself out and the host has nothing to press. */
+  autoplay() {
+    return this.phase === 'reveal' && this.deadline !== null;
+  }
+
+  /** `picks` is the player's whole list so far. Slots still to fill are null. */
+  pick(id, picks) {
+    const valid = Array.isArray(picks) && picks.length <= this.queueLength
+      && picks.every((action) => action === null || ACTIONS.includes(action));
+    need(valid, 'Pick rock, paper or scissors.');
     need(this.phase === 'picking', 'Time is up for this round.');
     const pair = this.pairOf(id);
     need(pair && !this.decided(pair), 'You are not playing this round.');
-    pair.picks[id] = action;
+    pair.picks[id] = [...picks];
   }
 
   /** Moves on once the deadline has passed. */
   tick() {
     if (this.deadline === null || this.now() < this.deadline) return;
-    if (this.phase === 'picking') {
-      this.phase = 'shake';
-      this.deadline = this.now() + this.config.shakeMs;
-    } else {
+    if (this.phase === 'shake') {
       this.resolve();
       this.phase = 'reveal';
-      this.deadline = null;
+      const more = this.beat + 1 < this.queueLength && !this.allDecided();
+      this.deadline = more ? this.now() + this.config.revealMs : null;
+      return;
     }
+    if (this.phase === 'reveal') {
+      this.round++;
+      this.beat++;
+    }
+    this.phase = 'shake';
+    this.deadline = this.now() + this.config.shakeMs;
   }
 
   resolve() {
     const winsNeeded = Math.floor(this.config.roundsPerSet / 2) + 1;
     for (const pair of this.pairs) {
       if (this.decided(pair)) continue;
-      const a = pair.picks[pair.a] ?? null;
-      const b = pair.picks[pair.b] ?? null;
+      const a = pair.picks[pair.a]?.[this.beat] ?? null;
+      const b = pair.picks[pair.b]?.[this.beat] ?? null;
       const side = judge(a, b);
       const winner = side && pair[side];
       pair.last = { round: this.round, a, b, winner };

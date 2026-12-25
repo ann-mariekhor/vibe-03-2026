@@ -36,6 +36,33 @@ function footer(message, buttons, warn = false) {
 
 const endButton = () => button('End game', 'askEnd', { kind: 'quiet' });
 
+// ---- Settings -------------------------------------------------------------------------
+// Shown in the lobby and between sets, so the final can be longer or quicker.
+
+function stepper(label, setting, value, { step, min, max, name, note = '' }) {
+  const press = (sign, title, stop) => button(sign === 1 ? '+' : '−', 'set', {
+    kind: 'round', title, disabled: stop, id: `${setting}:${value + sign * step}` });
+  return `<div class="stepper" role="group" aria-label="${name}">
+    ${press(-1, `Less: ${name}`, value <= min)}
+    <span>${label}${note && `<small>${note}</small>`}</span>
+    ${press(1, `More: ${name}`, value >= max)}
+  </div>`;
+}
+
+function settings() {
+  const { mode, roundsPerSet: rounds, secondsPerRound, secondsPerQueue } = state.config;
+  const queue = mode === 'queue';
+  const choice = (value, label) => (
+    `<button class="btn" data-do="set" data-id="mode:${value}" aria-pressed="${mode === value}">${label}</button>`);
+  const seconds = queue ? secondsPerQueue : secondsPerRound;
+  return `<div class="settings">
+    <div class="switch" role="group" aria-label="How to play">${choice('live', 'One by one')}${choice('queue', 'Queue')}</div>
+    ${stepper(rounds === 1 ? 'One round' : `Best of ${rounds}`, 'roundsPerSet', rounds, { step: 2, min: 1, max: 9, name: 'Rounds per set', note: 'per set' })}
+    ${stepper(`${seconds} seconds`, queue ? 'secondsPerQueue' : 'secondsPerRound', seconds, {
+      step: 5, min: 5, max: 60, name: 'Seconds to pick', note: !queue ? 'per pick' : rounds === 1 ? 'for the pick' : `for all ${rounds} picks` })}
+  </div>`;
+}
+
 // ---- Lobby ----------------------------------------------------------------------------
 
 function lobby() {
@@ -81,6 +108,7 @@ function lobby() {
           ${button('+', 'more', { kind: 'round', title: 'More places', disabled: max >= 64 })}
         </div>
       </header>
+      ${settings()}
       <ul class="chips">${chips || '<li class="empty" data-key="empty">Nobody here yet. Players show up as they join.</li>'}</ul>
       ${state.blocked.length ? `<p class="blocked">Removed: ${state.blocked.map((p) => `<span data-key="${p.id}">${esc(p.name)} ${button('Let back in', 'unblock', { kind: 'small', id: p.id })}</span>`).join('')}</p>` : ''}
     </section>
@@ -115,7 +143,7 @@ function pairing() {
       : selected ? `Now click who ${esc(people.get(selected).name)} should swap with.`
         : 'Click two players to swap them, or shuffle everyone.';
   return `<main class="stage" data-key="pairing${state.setNo}">
-    <header class="top"><h1>${setName()}</h1><p>${state.isFinal ? 'One pair left. Winner takes it all.' : `${plural(order.length + bench.length, 'player')}${state.setNo > 1 ? ' left' : ''}. Here is who plays who.`}</p></header>
+    <header class="top"><h1>${setName()}</h1><p>${state.isFinal ? 'One pair left. Winner takes it all.' : `${plural(order.length + bench.length, 'player')}${state.setNo > 1 ? ' left' : ''}. Here is who plays who.`}</p>${settings()}</header>
     <ul class="board" style="${grid(cards.length)}">${cards.join('')}</ul>
     ${bench.length ? `<section class="bench"><h2>Sitting out, straight into the next set</h2><div class="row">${bench.map((id) => seat(id, true)).join('')}</div></section>` : ''}
   </main>
@@ -123,7 +151,7 @@ function pairing() {
     ${state.setNo === 1 ? button('Back to lobby', 'backToLobby', { kind: 'quiet' }) : endButton()}
     ${button('Shuffle', 'shuffle', { kind: 'quiet' })}
     ${odd && order.length > 2 ? button('Sit out someone at random', 'sitOutRandom', { kind: 'quiet' }) : ''}
-    ${button('Start round 1', 'startRound', { kind: 'main', disabled: odd || order.length < 2 })}`, odd)}`;
+    ${button(state.config.mode === 'queue' ? 'Start picking' : 'Start round 1', 'startRound', { kind: 'main', disabled: odd || order.length < 2 })}`, odd)}`;
 }
 
 // ---- Playing ------------------------------------------------------------------------------
@@ -159,9 +187,10 @@ function player(pair, side) {
     picture = `<div class="shaking">${mystery()}</div>`;
     note = '&nbsp;';
   } else {
-    const ready = pair.ready[side];
+    const count = pair.picked[side];
+    const ready = count === state.queueLength;
     picture = ready ? mystery() : avatar(p.avatar);
-    note = ready ? 'Ready' : p.online ? 'Thinking…' : 'Phone asleep';
+    note = ready ? 'Ready' : count ? `${count} of ${state.queueLength} picked` : p.online ? 'Thinking…' : 'Phone asleep';
     tone = ready ? 'ready' : '';
   }
   const removable = p.state !== 'removed' && !isOut;
@@ -176,7 +205,8 @@ function player(pair, side) {
 }
 
 function board() {
-  const { phase, pairs, round, config, allDecided, survivors } = state;
+  const { phase, pairs, round, beat, queueLength, autoplay, config, allDecided, survivors } = state;
+  const queue = config.mode === 'queue';
   const playing = pairs.filter((pair) => !pair.decided).length;
   const extra = round > config.roundsPerSet;
   const cards = pairs.map((pair, i) => `
@@ -190,10 +220,18 @@ function board() {
     reveal: '',
   }[phase];
 
-  let message = 'Pick on your phone. You can change your mind until time runs out.';
+  const count = queueLength === 1 ? '1 pick' : `${queueLength} picks`;
+  let title = extra ? 'Tiebreaker' : `Round ${round} of ${config.roundsPerSet}`;
+  if (queue) title = `${extra ? 'Tiebreaker: ' : ''}${phase === 'picking' ? `queue ${count}` : `pick ${beat + 1} of ${queueLength}`}`;
+  title = title[0].toUpperCase() + title.slice(1);
+
+  let message = queue ? `Queue ${count} on your phone. Then watch them play out here.`
+    : 'Pick on your phone. You can change your mind until time runs out.';
   let buttons = '';
   if (phase === 'shake') message = 'Here it comes…';
-  if (phase === 'reveal') {
+  if (autoplay) {
+    message = 'Next pick coming up…';
+  } else if (phase === 'reveal') {
     if (!allDecided) {
       message = playing === pairs.length ? 'Nobody is through yet.' : `${plural(playing, 'pair')} still playing.`;
       buttons = button(round >= config.roundsPerSet ? 'Start tiebreaker' : `Start round ${round + 1}`, 'startRound', { kind: 'main' });
@@ -206,10 +244,10 @@ function board() {
     }
   }
   return `<main class="stage" data-key="board${state.setNo}">
-    <header class="top"><h1>${setName()}</h1><p>${extra ? 'Tiebreaker' : `Round ${round} of ${config.roundsPerSet}`}</p>${status}</header>
+    <header class="top"><h1>${setName()}</h1><p>${title}</p>${status}</header>
     <ul class="board" style="${grid(pairs.length)}">${cards}</ul>
     ${state.bench.length ? `<p class="resting-line">Sitting out: ${state.bench.map((id) => esc(people.get(id).name)).join(', ')}</p>` : ''}
-  </main>${footer(message, `${phase === 'shake' ? '' : endButton()}${buttons}`)}`;
+  </main>${footer(message, `${endButton()}${buttons}`)}`;
 }
 
 function champion() {
@@ -236,14 +274,17 @@ function ask(question, yes, then) {
   const dialog = document.querySelector('#confirm');
   dialog.querySelector('p').textContent = question;
   dialog.querySelector('[value=yes]').textContent = yes;
-  dialog.returnValue = 'no';
-  dialog.onclose = () => { if (dialog.returnValue === 'yes') then(); };
+  dialog.querySelector('form').onsubmit = (event) => { if (event.submitter?.value === 'yes') then(); };
   dialog.showModal();
 }
 
 const LOCAL = {
   fewer: () => net.send('setMaxPlayers', { value: state.config.maxPlayers - 1 }),
   more: () => net.send('setMaxPlayers', { value: state.config.maxPlayers + 1 }),
+  set(change) {
+    const [setting, value] = change.split(':');
+    net.send('configure', { [setting]: setting === 'mode' ? value : Number(value) });
+  },
   askEnd: () => ask('End this game and send everyone back to the lobby?', 'End game', () => net.send('endGame')),
   askRemove: (id) => ask(`Remove ${people.get(id).name}? They can’t rejoin this game.`, 'Remove', () => net.send('remove', { id })),
   select(id) {

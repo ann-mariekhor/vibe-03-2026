@@ -54,7 +54,8 @@ let total = 1;
 
 export function setTimer(state) {
   endsAt = state.phase === 'picking' ? performance.now() + state.msLeft : null;
-  total = state.config.secondsPerRound * 1000;
+  const { mode, secondsPerRound, secondsPerQueue } = state.config;
+  total = 1000 * (mode === 'queue' ? secondsPerQueue : secondsPerRound);
 }
 
 export const timerHTML = () => (

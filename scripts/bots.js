@@ -22,11 +22,12 @@ for (let i = 0; i < count; i++) {
       asked = true;
       socket.send(JSON.stringify({ type: 'join', name: NAMES[i % NAMES.length] }));
     }
+    if (state.phase !== 'picking') playedRound = '';
     const thisRound = `${state.setNo}-${state.round}`;
     if (state.phase !== 'picking' || state.status !== 'playing' || playedRound === thisRound) return;
     playedRound = thisRound;
-    const action = ACTIONS[Math.floor(Math.random() * ACTIONS.length)];
-    setTimeout(() => socket.send(JSON.stringify({ type: 'pick', action })), Math.random() * state.msLeft * 0.8);
+    const picks = Array.from({ length: state.queueLength }, () => ACTIONS[Math.floor(Math.random() * ACTIONS.length)]);
+    setTimeout(() => socket.send(JSON.stringify({ type: 'pick', picks })), Math.random() * state.msLeft * 0.8);
   });
 }
 console.log(`${count} bots heading for ${base}. Press Ctrl+C to send them home.`);

@@ -91,5 +91,5 @@ export function boxes(marks, total) {
     return `<i class="box ${marks[i] ? 'won' : 'lost'}">${mark(marks[i])}</i>`;
   });
   const won = marks.filter(Boolean).length;
-  return `<span class="boxes" role="img" aria-label="${won} won, ${marks.length - won} lost, best of ${total}">${cells.join('')}</span>`;
+  return `<span class="boxes" style="--total:${total}" role="img" aria-label="${won} won, ${marks.length - won} lost, best of ${total}">${cells.join('')}</span>`;
 }

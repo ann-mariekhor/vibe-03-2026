@@ -6,6 +6,27 @@ const TOKEN = 'best-of-three-device';
 let state = null;
 let takenOver = false;
 
+// Queued picks live here first, so quick taps never wait for the server.
+let queue = { key: '', picks: [], slot: null }; // slot: the one being changed
+let resend = false;
+
+function syncQueue() {
+  if (state.phase !== 'picking' || state.status !== 'playing' || state.config.mode !== 'queue') {
+    queue.key = '';
+  } else {
+    const key = `${state.setNo}-${state.round}`;
+    if (queue.key !== key) {
+      const picks = Array.from({ length: state.queueLength }, (_, i) => state.picks[i] ?? null);
+      queue = { key, picks, slot: null };
+    } else if (resend) {
+      net.send('pick', { picks: queue.picks }); // taps made while the connection was down
+    }
+  }
+  resend = false;
+}
+
+const openSlot = () => queue.slot ?? queue.picks.indexOf(null); // -1 once every slot is full
+
 // Remembering this device means a refresh or a locked phone keeps its place.
 const store = {
   get: () => { try { return localStorage.getItem(TOKEN); } catch { return null; } },
@@ -19,6 +40,7 @@ const net = connect({
     if (message.type === 'welcome') {
       token = message.token;
       store.set(token);
+      resend = true;
     } else if (message.type === 'superseded') {
       takenOver = true;
       net.stop();
@@ -28,6 +50,7 @@ const net = connect({
     } else if (message.type === 'state') {
       state = message.state;
       setTimer(state);
+      syncQueue();
       draw();
     }
   },
@@ -65,15 +88,37 @@ function join() {
 
 const LABELS = { rock: 'Rock', paper: 'Paper', scissors: 'Scissors' };
 
-function picking() {
+function queueing() {
+  const slot = openSlot();
   const options = Object.entries(LABELS).map(([action, label]) => `
-    <button class="choice ${action} ${state.pick === action ? 'picked' : ''}" data-do="pick" data-action="${action}" aria-pressed="${state.pick === action}" data-key="${action}">
-      ${character(action, state.pick === action ? 'happy' : state.pick ? 'wow' : 'happy')}<span>${label}</span>
+    <button class="choice ${action}" data-do="enqueue" data-action="${action}" data-key="${action}" ${slot < 0 ? 'disabled' : ''}>
+      ${character(action)}<span>${label}</span>
+    </button>`).join('');
+  const slots = queue.picks.map((pick, i) => `
+    <button class="slot ${pick ?? ''} ${i === slot ? 'open' : ''}" data-do="slot" data-slot="${i}" aria-label="Pick ${i + 1}: ${pick ?? 'empty'}">
+      ${pick ? `<span class="art-wrap" data-key="${pick}">${character(pick)}</span>` : `<b>${i + 1}</b>`}
+    </button>`).join('');
+  const total = queue.picks.length;
+  const hint = slot < 0 ? 'All set! Tap a slot to change it.'
+    : queue.slot !== null ? `Changing pick ${slot + 1}` : `Choose pick ${slot + 1} of ${total}`;
+  return `<section class="picking" data-key="queueing">
+    ${timerHTML()}
+    <div class="slots" style="--total:${total}">${slots}</div>
+    <p class="against" aria-live="polite">${hint}</p>
+    <div class="choices ${slot < 0 ? 'has-pick' : ''}">${options}</div>
+  </section>`;
+}
+
+function picking() {
+  const [picked] = state.picks;
+  const options = Object.entries(LABELS).map(([action, label]) => `
+    <button class="choice ${action} ${picked === action ? 'picked' : ''}" data-do="pick" data-action="${action}" aria-pressed="${picked === action}" data-key="${action}">
+      ${character(action, picked && picked !== action ? 'wow' : 'happy')}<span>${label}</span>
     </button>`).join('');
   return `<section class="picking" data-key="picking">
     ${timerHTML()}
-    <p class="against">${state.pick ? 'Picked. You can still change your mind.' : `Pick one to play ${esc(state.opponent.name)}`}</p>
-    <div class="choices ${state.pick ? 'has-pick' : ''}">${options}</div>
+    <p class="against">${picked ? 'Picked. You can still change your mind.' : `Pick one to play ${esc(state.opponent.name)}`}</p>
+    <div class="choices ${picked ? 'has-pick' : ''}">${options}</div>
   </section>`;
 }
 
@@ -85,7 +130,7 @@ function result() {
   const [title, text] = {
     win: ['You win!', state.status === 'through' ? nextSet : 'That round is yours.'],
     loss: [mine ? 'You lose' : 'Too slow!', state.status === 'lost' ? 'You’re out. Thanks for playing!' : 'Shake it off, you’re still in.'],
-    draw: ['Draw', mine ? 'Same pick. This round gets replayed.' : 'Nobody picked. This round gets replayed.'],
+    draw: ['Draw', `${mine ? 'Same pick.' : 'Nobody picked.'} ${state.config.mode === 'queue' ? 'Nobody scores.' : 'This round gets replayed.'}`],
   }[how];
   return `<section class="result" data-key="result${state.setNo}-${state.round}">
     <div class="hands">
@@ -95,6 +140,13 @@ function result() {
     </div>
     <h1>${title}</h1><p>${text}</p>
   </section>`;
+}
+
+function howTo() {
+  const { mode, roundsPerSet: rounds, secondsPerRound, secondsPerQueue } = state.config;
+  const length = rounds === 1 ? 'One round' : `Best of ${rounds}`;
+  if (mode === 'queue' && rounds > 1) return `${length}. You get ${secondsPerQueue} seconds to queue up ${rounds} picks. Then watch the big screen.`;
+  return `${length}. You get ${mode === 'queue' ? secondsPerQueue : secondsPerRound} seconds to pick.`;
 }
 
 function body() {
@@ -110,15 +162,15 @@ function body() {
     if (!opponent) return message(mine('wow'), 'Finding you a partner', 'Hang on, the host is sorting the pairs.');
     return `<section class="message versus">
       <div class="hands"><figure>${mine()}<figcaption>You</figcaption></figure><b class="vs">vs</b><figure>${avatar(opponent.avatar)}<figcaption>${esc(opponent.name)}</figcaption></figure></div>
-      <h1>${state.isFinal ? 'The final!' : 'Get ready'}</h1><p>Best of ${state.config.roundsPerSet}. The host starts the round.</p></section>`;
+      <h1>${state.isFinal ? 'The final!' : 'Get ready'}</h1><p>${howTo()}</p></section>`;
   }
   if (status === 'champion') return message(`<div class="crowned">${crown()}${mine()}</div>`, 'Champion!', 'You beat everyone. Take a bow.');
   if (status === 'finished') return message(avatar(state.champion.avatar), `${esc(state.champion.name)} wins`, 'Stay here to play the next game.');
   if (state.outcome) return result();
   if (status === 'through') return message(mine(), 'You’re through!', state.walkover ? 'Your opponent left, so the set is yours.' : 'Waiting for the other pairs to finish.');
   if (status === 'lost' || status === 'out') return message(mine('sad'), 'You’re out', 'Thanks for playing! Cheer someone on.');
-  if (phase === 'shake') return message('<div class="look-up" aria-hidden="true">↑</div>', 'Look up!', state.pick ? `You picked ${state.pick}.` : 'You didn’t pick in time.');
-  return picking();
+  if (phase === 'shake') return message('<div class="look-up" aria-hidden="true">↑</div>', 'Look up!', state.picks[state.beat] ? `You picked ${state.picks[state.beat]}.` : 'You didn’t pick in time.');
+  return state.config.mode === 'queue' ? queueing() : picking();
 }
 
 function draw() {
@@ -157,6 +209,18 @@ app.addEventListener('click', (event) => {
   if (target.dataset.do === 'rename') document.querySelector('#name').value = randomName();
   if (target.dataset.do === 'pick') {
     navigator.vibrate?.(15);
-    net.send('pick', { action: target.dataset.action });
+    net.send('pick', { picks: [target.dataset.action] });
+  }
+  if (target.dataset.do === 'slot') {
+    const slot = Number(target.dataset.slot);
+    queue.slot = queue.slot === slot ? null : slot;
+    draw();
+  }
+  if (target.dataset.do === 'enqueue' && queue.key && openSlot() >= 0) {
+    navigator.vibrate?.(15);
+    queue.picks[openSlot()] = target.dataset.action;
+    queue.slot = null;
+    net.send('pick', { picks: queue.picks });
+    draw();
   }
 });
