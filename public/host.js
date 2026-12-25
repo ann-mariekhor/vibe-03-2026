@@ -1,0 +1,273 @@
+import { asleep, avatar, boxes, character, crown, mystery } from './art.js';
+import { connect, esc, render, setTimer, timerHTML, toast } from './shared.js';
+
+const app = document.querySelector('#app');
+let state = null;
+let people = new Map(); // id -> player
+let selected = null; // the first of two players to swap
+let address = 0; // which network address the QR code shows
+
+const net = connect({
+  query: `?role=host&${location.search.slice(1)}`,
+  onMessage(message) {
+    if (message.type === 'error') return toast(message.message);
+    if (message.type !== 'state') return;
+    state = message.state;
+    people = new Map(state.players.map((p) => [p.id, p]));
+    if (state.phase !== 'pairing') selected = null;
+    if (address >= state.joinUrls.length) address = 0;
+    setTimer(state);
+    draw();
+  },
+});
+
+// ---- Small pieces ------------------------------------------------------------------
+
+const button = (label, action, { kind = '', id = '', disabled = false, title = '' } = {}) => (
+  `<button class="btn ${kind}" data-do="${action}" ${id && `data-id="${id}"`} ${disabled ? 'disabled' : ''} ${title && `title="${esc(title)}" aria-label="${esc(title)}"`}>${label}</button>`);
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const setName = () => (state.isFinal ? 'The final' : `Set ${state.setNo}`);
+const oddMessage = (n) => `${n} is an odd number. Sit someone out or remove someone to start.`;
+
+function footer(message, buttons, warn = false) {
+  return `<footer><p class="${warn ? 'warn' : ''}">${message}</p><div class="row">${buttons}</div></footer>`;
+}
+
+const endButton = () => button('End game', 'askEnd', { kind: 'quiet' });
+
+// ---- Lobby ----------------------------------------------------------------------------
+
+function lobby() {
+  const bench = new Set(state.bench);
+  const active = state.players.length - bench.size;
+  const max = state.config.maxPlayers;
+  const odd = active % 2 === 1;
+  const url = state.joinUrls[address];
+
+  const chips = state.players.map((p) => {
+    const resting = bench.has(p.id);
+    return `<li class="chip ${resting ? 'resting' : ''} ${p.online ? '' : 'away'}" data-key="${p.id}">
+      ${avatar(p.avatar)}
+      <div class="who"><strong>${esc(p.name)}</strong><small>${resting ? 'Sitting out' : p.online ? '' : 'Phone asleep'}</small></div>
+      <div class="chip-actions">
+        ${resting ? button('Bring back', 'bringBack', { kind: 'small', id: p.id }) : button('Sit out', 'sitOut', { kind: 'small', id: p.id })}
+        ${button('Remove', 'remove', { kind: 'small danger-text', id: p.id })}
+      </div></li>`;
+  }).join('');
+
+  const networks = state.joinUrls.length > 1
+    ? `<label class="network">Network <select data-change="address">${state.joinUrls.map((u, i) => `<option value="${i}" ${i === address ? 'selected' : ''}>${esc(u.replace('http://', ''))}</option>`).join('')}</select></label>` : '';
+
+  const message = active < 2 ? 'You need at least two players to start.'
+    : odd ? oddMessage(active)
+      : `${plural(active, 'player')}, ${plural(active / 2, 'pair')}. Ready when you are.`;
+
+  return `<main class="lobby" data-key="lobby">
+    <section class="join">
+      <h1>Best of Three</h1>
+      <div class="trio">${character('rock')}${character('paper')}${character('scissors')}</div>
+      <div class="qr"><img src="/qr.svg?i=${address}&u=${encodeURIComponent(url)}" alt="QR code to join the game"></div>
+      <p class="url">${esc(url.replace('http://', ''))}</p>
+      <p class="hint">Scan with your phone. Same Wi-Fi as this screen.</p>
+      ${networks}
+    </section>
+    <section class="people">
+      <header>
+        <h2>${state.players.length} of ${max} in the lobby</h2>
+        <div class="stepper" role="group" aria-label="Lobby size">
+          ${button('−', 'fewer', { kind: 'round', title: 'Fewer places', disabled: max <= Math.max(2, state.players.length) })}
+          <span>${max} places</span>
+          ${button('+', 'more', { kind: 'round', title: 'More places', disabled: max >= 64 })}
+        </div>
+      </header>
+      <ul class="chips">${chips || '<li class="empty" data-key="empty">Nobody here yet. Players show up as they join.</li>'}</ul>
+      ${state.blocked.length ? `<p class="blocked">Removed: ${state.blocked.map((p) => `<span data-key="${p.id}">${esc(p.name)} ${button('Let back in', 'unblock', { kind: 'small', id: p.id })}</span>`).join('')}</p>` : ''}
+    </section>
+  </main>
+  ${footer(message, `${odd && active > 2 ? button('Sit out someone at random', 'sitOutRandom', { kind: 'quiet' }) : ''}${button('Start game', 'start', { kind: 'main', disabled: odd || active < 2 })}`, odd && active > 1)}`;
+}
+
+// ---- Pairing ----------------------------------------------------------------------------
+
+function seat(id, resting = false) {
+  if (!id) return '<div class="seat vacant" data-key="vacant"><span>No partner</span></div>';
+  const p = people.get(id);
+  return `<div class="seat ${selected === id ? 'selected' : ''} ${p.online ? '' : 'away'}" data-key="${id}">
+    <button class="pickup" data-do="select" data-id="${id}" aria-pressed="${selected === id}">
+      ${avatar(p.avatar)}<strong>${esc(p.name)}</strong>${p.byes ? '<small>Has sat out</small>' : ''}
+    </button>
+    <div class="seat-actions">
+      ${resting ? button('Bring back', 'bringBack', { kind: 'small', id }) : button('Sit out', 'sitOut', { kind: 'small', id })}
+      ${button('Remove', 'askRemove', { kind: 'small danger-text', id })}
+    </div></div>`;
+}
+
+function pairing() {
+  const { order, bench } = state;
+  const odd = order.length % 2 === 1;
+  const cards = [];
+  for (let i = 0; i < order.length; i += 2) {
+    cards.push(`<li class="pair" data-key="pair${i}">${seat(order[i])}<b class="vs">vs</b>${seat(order[i + 1])}</li>`);
+  }
+  const message = odd ? oddMessage(order.length)
+    : order.length < 2 ? 'You need at least two players in this set.'
+      : selected ? `Now click who ${esc(people.get(selected).name)} should swap with.`
+        : 'Click two players to swap them, or shuffle everyone.';
+  return `<main class="stage" data-key="pairing${state.setNo}">
+    <header class="top"><h1>${setName()}</h1><p>${state.isFinal ? 'One pair left. Winner takes it all.' : `${plural(order.length + bench.length, 'player')}${state.setNo > 1 ? ' left' : ''}. Here is who plays who.`}</p></header>
+    <ul class="board" style="${grid(cards.length)}">${cards.join('')}</ul>
+    ${bench.length ? `<section class="bench"><h2>Sitting out, straight into the next set</h2><div class="row">${bench.map((id) => seat(id, true)).join('')}</div></section>` : ''}
+  </main>
+  ${footer(message, `
+    ${state.setNo === 1 ? button('Back to lobby', 'backToLobby', { kind: 'quiet' }) : endButton()}
+    ${button('Shuffle', 'shuffle', { kind: 'quiet' })}
+    ${odd && order.length > 2 ? button('Sit out someone at random', 'sitOutRandom', { kind: 'quiet' }) : ''}
+    ${button('Start round 1', 'startRound', { kind: 'main', disabled: odd || order.length < 2 })}`, odd)}`;
+}
+
+// ---- Playing ------------------------------------------------------------------------------
+
+/** Columns and rows so every pair fits on one screen. */
+function grid(count) {
+  const columns = count <= 1 ? 1 : count <= 4 ? 2 : count <= 9 ? 3 : count <= 16 ? 4 : count <= 25 ? 5 : 6;
+  return `--columns:${columns};--rows:${Math.ceil(count / columns)}`;
+}
+
+function player(pair, side) {
+  const id = pair[side];
+  const p = people.get(id);
+  const { phase } = state;
+  const isThrough = pair.winner === id;
+  const isOut = pair.decided && !isThrough;
+  let picture;
+  let note;
+  let tone = '';
+
+  if (pair.last) {
+    const pick = pair.last[side];
+    const won = pair.last.winner === id;
+    const lost = pair.last.winner && !won;
+    picture = pick ? character(pick, won ? 'happy' : lost ? 'sad' : 'wow', pick) : asleep();
+    note = isThrough ? (state.isFinal ? 'Champion!' : 'Through!') : isOut ? 'Out' : won ? 'Wins' : lost ? (pick ? 'Loses' : 'Too slow') : (pick ? 'Draw' : 'No pick');
+    tone = won ? 'won' : lost ? 'lost' : 'drew';
+  } else if (pair.decided) {
+    picture = avatar(p.avatar, isThrough ? 'happy' : 'sad');
+    note = isThrough ? 'Through!' : p.state === 'removed' ? 'Left the game' : 'Out';
+    tone = isThrough ? 'rest-won' : 'lost';
+  } else if (phase === 'shake') {
+    picture = `<div class="shaking">${mystery()}</div>`;
+    note = '&nbsp;';
+  } else {
+    const ready = pair.ready[side];
+    picture = ready ? mystery() : avatar(p.avatar);
+    note = ready ? 'Ready' : p.online ? 'Thinking…' : 'Phone asleep';
+    tone = ready ? 'ready' : '';
+  }
+  const removable = p.state !== 'removed' && !isOut;
+  return `<div class="player ${tone}" data-key="${side}">
+    ${isThrough ? `<div class="crown">${crown()}</div>` : ''}
+    <div class="picture" data-key="${phase === 'reveal' ? 'shown' : 'hidden'}">${picture}</div>
+    <strong>${esc(p.name)}</strong>
+    <em>${note}</em>
+    ${boxes(pair.marks.map((winner) => winner === id), state.config.roundsPerSet)}
+    ${removable ? button('×', 'askRemove', { kind: 'corner', id, title: `Remove ${p.name}` }) : ''}
+  </div>`;
+}
+
+function board() {
+  const { phase, pairs, round, config, allDecided, survivors } = state;
+  const playing = pairs.filter((pair) => !pair.decided).length;
+  const extra = round > config.roundsPerSet;
+  const cards = pairs.map((pair, i) => `
+    <li class="match ${pair.decided && !pair.last ? 'settled' : ''}" data-key="match${i}">
+      ${player(pair, 'a')}<b class="vs">${pair.last && !pair.last.winner ? 'draw' : 'vs'}</b>${player(pair, 'b')}
+    </li>`).join('');
+
+  const status = {
+    picking: timerHTML(),
+    shake: '<div class="chant" data-key="chant"><span>Rock</span><span>Paper</span><span>Scissors</span></div>',
+    reveal: '',
+  }[phase];
+
+  let message = 'Pick on your phone. You can change your mind until time runs out.';
+  let buttons = '';
+  if (phase === 'shake') message = 'Here it comes…';
+  if (phase === 'reveal') {
+    if (!allDecided) {
+      message = playing === pairs.length ? 'Nobody is through yet.' : `${plural(playing, 'pair')} still playing.`;
+      buttons = button(round >= config.roundsPerSet ? 'Start tiebreaker' : `Start round ${round + 1}`, 'startRound', { kind: 'main' });
+    } else if (survivors <= 1) {
+      message = survivors ? 'That settles it.' : 'Nobody is left.';
+      buttons = button(survivors ? 'Crown the champion' : 'Back to lobby', 'nextSet', { kind: 'main' });
+    } else {
+      message = `${plural(survivors, 'player')} through to the next set.`;
+      buttons = button(survivors === 2 ? 'On to the final' : `On to set ${state.setNo + 1}`, 'nextSet', { kind: 'main' });
+    }
+  }
+  return `<main class="stage" data-key="board${state.setNo}">
+    <header class="top"><h1>${setName()}</h1><p>${extra ? 'Tiebreaker' : `Round ${round} of ${config.roundsPerSet}`}</p>${status}</header>
+    <ul class="board" style="${grid(pairs.length)}">${cards}</ul>
+    ${state.bench.length ? `<p class="resting-line">Sitting out: ${state.bench.map((id) => esc(people.get(id).name)).join(', ')}</p>` : ''}
+  </main>${footer(message, `${phase === 'shake' ? '' : endButton()}${buttons}`)}`;
+}
+
+function champion() {
+  const { champion: winner } = state;
+  const confetti = Array.from({ length: 60 }, (_, i) => (
+    `<i style="left:${(i * 37) % 100}%;--delay:${-((i * 53) % 60) / 10}s;--spin:${(i % 2 ? 1 : -1) * (300 + ((i * 71) % 400))}deg;--c:var(--confetti-${i % 5})"></i>`)).join('');
+  return `<main class="champion" data-key="champion">
+    <div class="confetti" aria-hidden="true">${confetti}</div>
+    <div class="winner">${crown()}${avatar(winner.avatar, 'happy')}</div>
+    <p>The champion is</p>
+    <h1>${esc(winner.name)}</h1>
+  </main>${footer('Everyone stays in the lobby for the next game.', button('Play again', 'endGame', { kind: 'main' }))}`;
+}
+
+function draw() {
+  const screens = { lobby, pairing, champion };
+  document.body.dataset.phase = state.phase;
+  render(app, (screens[state.phase] ?? board)());
+}
+
+// ---- Clicks -----------------------------------------------------------------------------------
+
+function ask(question, yes, then) {
+  const dialog = document.querySelector('#confirm');
+  dialog.querySelector('p').textContent = question;
+  dialog.querySelector('[value=yes]').textContent = yes;
+  dialog.returnValue = 'no';
+  dialog.onclose = () => { if (dialog.returnValue === 'yes') then(); };
+  dialog.showModal();
+}
+
+const LOCAL = {
+  fewer: () => net.send('setMaxPlayers', { value: state.config.maxPlayers - 1 }),
+  more: () => net.send('setMaxPlayers', { value: state.config.maxPlayers + 1 }),
+  askEnd: () => ask('End this game and send everyone back to the lobby?', 'End game', () => net.send('endGame')),
+  askRemove: (id) => ask(`Remove ${people.get(id).name}? They can’t rejoin this game.`, 'Remove', () => net.send('remove', { id })),
+  select(id) {
+    if (selected && selected !== id) {
+      net.send('swap', { a: selected, b: id });
+      selected = null;
+    } else {
+      selected = selected === id ? null : id;
+    }
+    draw();
+  },
+};
+
+app.addEventListener('click', (event) => {
+  const target = event.target.closest('[data-do]');
+  if (!target || !state) return;
+  const { do: action, id } = target.dataset;
+  if (selected && action !== 'select') selected = null;
+  if (LOCAL[action]) LOCAL[action](id);
+  else net.send(action, id ? { id } : {});
+});
+
+app.addEventListener('change', (event) => {
+  if (event.target.dataset.change !== 'address') return;
+  address = Number(event.target.value);
+  draw();
+});

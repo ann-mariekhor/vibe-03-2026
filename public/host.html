@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Best of Three: big screen</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/host.css">
+  <script type="module" src="/host.js"></script>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="toast" role="status"></div>
+  <p id="lost">Lost the connection. Trying again…</p>
+  <dialog id="confirm">
+    <form method="dialog">
+      <p></p>
+      <div class="row">
+        <button class="btn quiet" value="no">Cancel</button>
+        <button class="btn danger" value="yes"></button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

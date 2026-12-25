@@ -1,0 +1,22 @@
+{
+  "name": "vibe-03-2026",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Best of Three: a host-controlled rock paper scissors tournament for a room full of phones",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "bots": "node scripts/bots.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@fontsource/patrick-hand": "^5.3.1",
+    "@fontsource/patrick-hand-sc": "^5.3.1",
+    "qrcode": "^1.5.4",
+    "ws": "^8.23.4"
+  }
+}
