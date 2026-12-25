@@ -30,3 +30,8 @@ export function judge(a, b) {
   if (!b) return 'a';
   return BEATS[a] === b ? 'a' : 'b';
 }
+
+// Picks travel as one letter each, with - for an empty slot: "rp-".
+const LETTER = { r: 'rock', p: 'paper', s: 'scissors', '-': null };
+export const packPicks = (picks) => picks.map((pick) => (pick ? pick[0] : '-')).join('');
+export const unpackPicks = (text) => [...String(text)].map((letter) => LETTER[letter] ?? null);

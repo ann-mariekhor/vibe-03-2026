@@ -3,16 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
   <title>Best of Three: big screen</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/style.css">
-  <link rel="stylesheet" href="/host.css">
-  <script type="module" src="/host.js"></script>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/host.css">
+  <script defer src="vendor/firebase-app-compat.js"></script>
+  <script defer src="vendor/firebase-auth-compat.js"></script>
+  <script defer src="vendor/firebase-database-compat.js"></script>
+  <script defer src="vendor/qrcode.js"></script>
+  <script type="module" src="js/host.js"></script>
 </head>
 <body>
   <div id="app"></div>
   <div id="toast" role="status"></div>
-  <p id="lost">Lost the connection. Trying again…</p>
+  <p id="lost">No internet connection. Trying again…</p>
   <dialog id="confirm">
     <form method="dialog">
       <p></p>

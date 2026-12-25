@@ -1,4 +1,4 @@
-// Tournament state. No networking and no timers in here: the server calls
+// Tournament state. No networking and no timers in here: the referee calls
 // tick() when `deadline` passes, which keeps all of this easy to test.
 //
 // Words used throughout:
@@ -11,18 +11,32 @@
 // In queue mode one picking phase collects several picks. Shake and reveal then
 // repeat by themselves, one beat per queued pick, before the host is back in charge.
 
-import { randomBytes } from 'node:crypto';
 import { ACTIONS, AVATARS, DEFAULT_CONFIG, MODES, PLAYER_LIMIT, ROUND_LIMIT, SECONDS, judge, need } from './rules.js';
 import { hostView, playerView } from './views.js';
 
 export class Game {
-  constructor({ config = {}, now = Date.now, random = Math.random } = {}) {
+  constructor({ config = {}, now = Date.now, random = Math.random, saved = null } = {}) {
     this.config = { ...DEFAULT_CONFIG, ...config };
     this.now = now;
     this.random = random;
     this.players = new Map(); // id -> player
     this.blocked = new Map(); // token -> { id, name, avatar }
+    this.turn = 0; // counts picking phases and never restarts, so late picks are easy to spot
     this.toLobby();
+    if (saved) this.restore(saved);
+  }
+
+  toJSON() {
+    const { now, random, players, blocked, bench, ...plain } = this;
+    return { ...plain, players: [...players.values()], blocked: [...blocked], bench: [...bench] };
+  }
+
+  restore({ players, blocked, bench, config, ...plain }) {
+    Object.assign(this, plain);
+    this.config = { ...this.config, ...config };
+    this.players = new Map(players.map((p) => [p.id, p]));
+    this.blocked = new Map(blocked);
+    this.bench = new Set(bench);
   }
 
   hostView() { return hostView(this); }
@@ -74,7 +88,7 @@ export class Game {
     const used = new Set([...this.players.values()].map((p) => p.avatar));
     const free = all.filter((n) => !used.has(n));
     const player = {
-      id: randomBytes(6).toString('hex'),
+      id: Array.from(crypto.getRandomValues(new Uint8Array(6)), (n) => n.toString(16).padStart(2, '0')).join(''),
       token,
       name: this.uniqueName(rawName),
       avatar: this.anyOf(free.length ? free : all),
@@ -285,6 +299,7 @@ export class Game {
       need(!this.allDecided(), 'Every pair has a winner. Go to the next set.');
     }
     const queued = this.config.mode === 'queue';
+    this.turn++;
     this.round++;
     this.beat = 0;
     this.queueLength = queued ? this.config.roundsPerSet : 1;

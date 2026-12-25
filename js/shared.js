@@ -1,4 +1,6 @@
-// Things both screens need: the live connection, the timer and gentle re-rendering.
+// Things both screens need: gentle re-rendering, the timer and short messages.
+
+import { now } from './connection.js';
 
 export const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -53,10 +55,12 @@ let endsAt = null;
 let total = 1;
 
 export function setTimer(state) {
-  endsAt = state.phase === 'picking' ? performance.now() + state.msLeft : null;
+  endsAt = state.phase === 'picking' ? state.endsAt : null;
   const { mode, secondsPerRound, secondsPerQueue } = state.config;
   total = 1000 * (mode === 'queue' ? secondsPerQueue : secondsPerRound);
 }
+
+export const timeLeft = () => (endsAt === null ? 0 : Math.max(0, endsAt - now()));
 
 export const timerHTML = () => (
   '<div class="timer" data-key="timer" data-live role="timer"><b></b><span><i></i></span></div>');
@@ -64,7 +68,7 @@ export const timerHTML = () => (
 setInterval(() => {
   const timer = document.querySelector('.timer');
   if (!timer || endsAt === null) return;
-  const left = Math.max(0, endsAt - performance.now());
+  const left = timeLeft();
   const seconds = String(Math.ceil(left / 1000));
   const number = timer.firstElementChild;
   if (number.textContent !== seconds) number.textContent = seconds;
@@ -72,41 +76,16 @@ setInterval(() => {
   timer.classList.toggle('hurry', left <= 3000);
 }, 60);
 
-// ---- Connection ------------------------------------------------------------------------
+// ---- Staying awake -----------------------------------------------------------------------
 
-export function connect({ query = '', onOpen, onMessage }) {
-  let socket;
-  let stopped = false;
-  let retry;
-
-  const open = () => {
-    clearTimeout(retry);
-    if (stopped || (socket && socket.readyState <= WebSocket.OPEN)) return;
-    const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-    const mine = new WebSocket(`${scheme}://${location.host}/ws${query}`);
-    socket = mine;
-    mine.onopen = () => {
-      document.body.classList.remove('offline');
-      onOpen?.();
-    };
-    mine.onmessage = (event) => onMessage(JSON.parse(event.data));
-    mine.onclose = () => {
-      if (stopped || socket !== mine) return;
-      document.body.classList.add('offline');
-      retry = setTimeout(open, 1000);
-    };
-  };
-  // Phones drop the connection when they lock, so pick it up again straight away.
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) open(); });
-  open();
-
-  return {
-    send(type, data = {}) {
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ ...data, type }));
-    },
-    stop() { stopped = true; },
-  };
+/** Asks the device not to dim. Browsers drop this when the page is hidden, so ask again on return. */
+export function stayAwake() {
+  const ask = () => { if (!document.hidden) navigator.wakeLock?.request('screen').catch(() => {}); };
+  document.addEventListener('visibilitychange', ask);
+  ask();
 }
+
+// ---- Messages ----------------------------------------------------------------------------
 
 let toastTimer;
 export function toast(message) {

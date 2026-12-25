@@ -1,21 +1,20 @@
 # Best of Three
 
-A rock paper scissors tournament for a room full of phones. One big screen runs the game, everyone else joins by QR code.
+A rock paper scissors tournament for a room full of phones. One big screen runs the game, everyone else joins by QR code. No app and no accounts.
 
-## Run it
+- **Big screen:** https://ann-mariekhor.github.io/vibe-03-2026/host.html
+- **Players:** scan the QR code, or open https://ann-mariekhor.github.io/vibe-03-2026/ and type the four-letter code
 
-Needs Node 20 or newer.
+## Run a game
 
-```bash
-npm install
-npm start
-```
+1. Open the big screen page on the laptop and click **Open a lobby**.
+2. Players scan the QR code and pick a name. Any internet connection works.
+3. Click **Start game**, then follow the buttons at the bottom right.
+4. Afterwards, click **Close lobby** in the lobby. This deletes the room and every name in it.
 
-1. Open `http://localhost:3000/host` on the computer connected to the big screen.
-2. Players scan the QR code. Phones must be on the same Wi-Fi.
-3. If macOS asks whether Node may accept incoming connections, allow it. Phones cannot join otherwise.
+Keep the big screen's tab open and visible: the game runs in it. If it reloads or closes by accident, open it again in the same browser and the game carries on.
 
-To try it alone, run `npm run bots -- 7` in a second terminal to add seven pretend players.
+To try it alone, add `?bots=7` to the big screen's address for seven pretend players.
 
 ## How a game works
 
@@ -38,25 +37,41 @@ House rules:
 - Not picking in time loses the round. In a queue, that goes for each empty slot. If neither player picks, it counts as a draw.
 - Anyone sitting out goes straight into the next set.
 - Removing someone during a set sends their opponent through.
-- One device is one player. A refresh or a locked phone keeps its place. A removed device stays out until the host lets it back in.
+- One browser is one player. A refresh or a locked phone keeps its place. A removed player stays out until the host lets them back in.
 
-## Settings
+## Firebase setup
 
-| Variable | Default | What it does |
-| --- | --- | --- |
-| `PORT` | `3000` | Port to run on |
-| `SECONDS_PER_ROUND` | `10` | Starting value for the seconds per pick |
-| `SECONDS_PER_QUEUE` | `15` | Starting value for the seconds per queue |
-| `PUBLIC_URL` | this computer's Wi-Fi address | Address in the QR code |
-| `HOST_KEY` | random | Key for opening the host screen from another device. The full link is printed at startup |
+Needed once per Firebase project.
 
-The host screen only opens on the computer running the game, or with the key. The game lives in memory, so restarting the server clears it.
+1. **Authentication:** turn on **Anonymous** under Sign-in method.
+2. **Realtime Database:** create one in locked mode. Do not pick Firestore.
+3. **Rules tab:** replace everything with [database.rules.json](database.rules.json) and click **Publish**. Do this again whenever that file changes.
+4. **Project settings:** add a Web app and put its values in `js/firebase-config.js`. They are not passwords. The rules decide who can read and write.
+
+What is stored: names, picks and results, under a random ID per browser. Only the host can read a whole room, and nobody but the player and the host can read a pick before it is revealed.
+
+The free plan allows 100 connections at once, which covers a full lobby of 64.
 
 ## Code
 
-- `src/game.js`: tournament rules, no networking
-- `src/views.js`: what each screen may see. Picks stay on the server until the reveal
-- `src/server.js`, `src/pages.js`: live connections, pages and the QR code
-- `public/`: `host.*` is the big screen, `play.*` is the phone, `art.js` draws the characters
+Plain HTML, CSS and JavaScript with no build step. GitHub Pages serves the files as they are, so a push to `main` changes the live game.
 
-Run the tests with `npm test`.
+| File | Holds |
+| --- | --- |
+| `host.html`, `js/host.js` | The big screen |
+| `index.html`, `js/play.js` | The phone |
+| `js/game.js`, `js/rules.js` | Tournament rules. No browser code |
+| `js/views.js` | What each screen may see |
+| `js/referee.js` | Runs the game in the host's browser and decides what each phone gets |
+| `js/connection.js` | Firebase sign-in, shared clock and room codes |
+| `js/shared.js`, `js/art.js` | Rendering, timer and the characters |
+| `database.rules.json` | Who can read and write |
+| `vendor/`, `fonts/` | Firebase 13.5.1 (Apache 2.0), qrcode-generator 2.0.4 (MIT), Patrick Hand (OFL). Do not edit |
+
+- **Try it on this computer:** `npm start`, then open http://localhost:3000/vibe-03-2026/host.html
+- **Test:** `npm test` (Node 22 or newer)
+- **Test the database rules too:** run `npx firebase-tools emulators:start --project demo-rps` first. Add `?emulator` to the page address to play against it.
+
+If phones and the big screen must update together, raise `VERSION` in `js/connection.js`. Phones with an older copy are then told to refresh.
+
+The earlier version that ran on a laptop over Wi-Fi, without the internet, is under the tag `wifi-version`.

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Game } from '../src/game.js';
-import { judge } from '../src/rules.js';
+import { Game } from '../js/game.js';
+import { judge } from '../js/rules.js';
 
 function setup(count, config = {}) {
   let time = 0;

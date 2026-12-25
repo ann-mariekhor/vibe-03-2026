@@ -1,10 +1,11 @@
-// What each screen is allowed to see. Picks stay on the server until the reveal,
+// What each screen is allowed to see. Picks stay with the referee until the reveal,
 // so neither the big screen nor an opponent's phone can leak them.
 
 function common(game) {
-  const { phase, setNo, round, beat, queueLength, config, deadline, order, bench, pairs } = game;
+  const { phase, turn, setNo, round, beat, queueLength, config, deadline, order, bench, pairs } = game;
   return {
     phase,
+    turn,
     setNo,
     round,
     beat,
@@ -12,7 +13,7 @@ function common(game) {
     autoplay: game.autoplay(),
     config,
     isFinal: bench.size === 0 && (phase === 'pairing' ? order.length === 2 : pairs.length === 1),
-    msLeft: deadline === null ? null : Math.max(0, deadline - game.now()),
+    endsAt: deadline, // on the shared clock
     champion: game.champion && card(game, game.champion),
   };
 }

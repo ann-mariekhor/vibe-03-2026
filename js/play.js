@@ -1,60 +1,89 @@
 import { asleep, avatar, boxes, character, crown } from './art.js';
-import { connect, esc, render, setTimer, timerHTML, toast } from './shared.js';
+import { VERSION, cleanCode, emulator, explain, signIn, watchConnection } from './connection.js';
+import { packPicks } from './rules.js';
+import { esc, render, setTimer, stayAwake, timeLeft, timerHTML, toast } from './shared.js';
 
 const app = document.querySelector('#app');
-const TOKEN = 'best-of-three-device';
-let state = null;
-let takenOver = false;
+const code = cleanCode(new URLSearchParams(location.search).get('room'));
+let state = null; // what the host says this phone may show
+let problem = null; // [title, text] when there is no game to show
+let asking = false; // tapped Join, waiting for the host
+let phone = null; // this phone's own places in the database
+let picks = null;
 
-// Queued picks live here first, so quick taps never wait for the server.
-let queue = { key: '', picks: [], slot: null }; // slot: the one being changed
-let resend = false;
+// ---- Connection ------------------------------------------------------------------------
 
-function syncQueue() {
-  if (state.phase !== 'picking' || state.status !== 'playing' || state.config.mode !== 'queue') {
-    queue.key = '';
-  } else {
-    const key = `${state.setNo}-${state.round}`;
-    if (queue.key !== key) {
-      const picks = Array.from({ length: state.queueLength }, (_, i) => state.picks[i] ?? null);
-      queue = { key, picks, slot: null };
-    } else if (resend) {
-      net.send('pick', { picks: queue.picks }); // taps made while the connection was down
-    }
-  }
-  resend = false;
-}
+async function begin() {
+  draw();
+  if (!code) return;
+  try {
+    const { db, uid } = await signIn();
+    const room = db.ref(`rooms/${code}`);
+    const [host, version] = await Promise.all([room.child('host').get(), room.child('version').get()]);
+    if (!host.exists()) return stopWith('No game here', `There is no open lobby with the code ${code}.`);
+    if (version.val() !== VERSION) return stopWith('Update needed', 'This phone has an older copy of the game. Refresh the page.');
 
-const openSlot = () => queue.slot ?? queue.picks.indexOf(null); // -1 once every slot is full
-
-// Remembering this device means a refresh or a locked phone keeps its place.
-const store = {
-  get: () => { try { return localStorage.getItem(TOKEN); } catch { return null; } },
-  set: (value) => { try { localStorage.setItem(TOKEN, value); } catch { /* private mode */ } },
-};
-let token = store.get();
-
-const net = connect({
-  onOpen: () => net.send('hello', { token }),
-  onMessage(message) {
-    if (message.type === 'welcome') {
-      token = message.token;
-      store.set(token);
-      resend = true;
-    } else if (message.type === 'superseded') {
-      takenOver = true;
-      net.stop();
-      draw();
-    } else if (message.type === 'error') {
-      toast(message.message);
-    } else if (message.type === 'state') {
-      state = message.state;
+    phone = room.child(`phones/${uid}`);
+    picks = room.child(`picks/${uid}`);
+    watchConnection(db, () => {
+      phone.child('online').onDisconnect().set(false);
+      phone.update({ online: true }).catch(failed);
+    });
+    // Closing a second tab marks this phone as away while the first is still in use.
+    phone.child('online').on('value', (s) => {
+      if (s.val() === false) phone.update({ online: true }).catch(() => {});
+    });
+    room.child('online').on('value', (s) => document.body.classList.toggle('host-away', s.val() === false));
+    room.child('host').on('value', (s) => {
+      if (s.exists()) return;
+      document.body.classList.remove('host-away');
+      stopWith('That’s a wrap', 'The host closed this lobby. Thanks for playing!');
+    });
+    room.child(`views/${uid}`).on('value', (s) => {
+      if (!s.exists()) return;
+      state = JSON.parse(s.val());
+      if (state.me || state.blocker) asking = false;
       setTimer(state);
       syncQueue();
       draw();
-    }
-  },
-});
+    });
+    stayAwake();
+  } catch (error) { failed(error); }
+}
+
+function stopWith(...reason) {
+  problem = reason;
+  draw();
+}
+
+function failed(error) {
+  console.error(error);
+  if (state) toast(explain(error));
+  else stopWith('That didn’t work', explain(error));
+}
+
+// Picks live here first, so taps show at once and never wait for the connection.
+let queue = { turn: null, picks: [], slot: null }; // slot: the one being changed
+
+function syncQueue() {
+  if (state.phase !== 'picking' || state.status !== 'playing' || queue.turn === state.turn) return;
+  queue = {
+    turn: state.turn,
+    picks: Array.from({ length: state.queueLength }, (_, i) => state.picks[i] ?? null),
+    slot: null,
+  };
+}
+
+function choose(slot, action) {
+  if (timeLeft() <= 0) return;
+  navigator.vibrate?.(15);
+  queue.picks[slot] = action;
+  queue.slot = null;
+  picks.set({ turn: queue.turn, list: packPicks(queue.picks) }).catch(failed);
+  draw();
+}
+
+const openSlot = () => queue.slot ?? queue.picks.indexOf(null); // -1 once every slot is full
 
 const FIRST = ['Sleepy', 'Bouncy', 'Sneaky', 'Fluffy', 'Tiny', 'Mighty', 'Wobbly', 'Sunny', 'Cheeky', 'Lucky', 'Fuzzy', 'Zippy'];
 const SECOND = ['Pebble', 'Origami', 'Snip', 'Boulder', 'Doodle', 'Nugget', 'Pickle', 'Noodle', 'Biscuit', 'Muffin', 'Pancake', 'Dumpling'];
@@ -82,7 +111,17 @@ function join() {
       <input id="name" name="name" maxlength="16" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="go" value="${esc(suggestion)}">
       <button type="button" class="btn quiet" data-do="rename">Shuffle</button>
     </div>
-    <button class="btn main">Join the game</button>
+    <button class="btn main" ${asking ? 'disabled' : ''}>${asking ? 'Joining…' : 'Join the game'}</button>
+  </form>`;
+}
+
+function askCode() {
+  return `<form class="join-form" data-key="code">
+    <div class="trio">${character('rock')}${character('paper')}${character('scissors')}</div>
+    <h1>Best of Three</h1>
+    <label for="code">Code from the big screen</label>
+    <input id="code" name="code" class="code-input" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go">
+    <button class="btn main">Find the game</button>
   </form>`;
 }
 
@@ -110,7 +149,7 @@ function queueing() {
 }
 
 function picking() {
-  const [picked] = state.picks;
+  const [picked] = queue.picks;
   const options = Object.entries(LABELS).map(([action, label]) => `
     <button class="choice ${action} ${picked === action ? 'picked' : ''}" data-do="pick" data-action="${action}" aria-pressed="${picked === action}" data-key="${action}">
       ${character(action, picked && picked !== action ? 'wow' : 'happy')}<span>${label}</span>
@@ -174,12 +213,14 @@ function body() {
 }
 
 function draw() {
-  if (takenOver) {
-    render(app, `<main>${message(character('paper', 'wow'), 'Open somewhere else', 'You’re playing in another tab on this phone.')}
-      <button class="btn main" data-do="reload">Play here instead</button></main>`);
+  if (!code || problem || !state) {
+    document.body.dataset.tone = '';
+    const screen = !code ? askCode()
+      : problem ? `${message(character('paper', 'wow'), problem[0], problem[1])}<button class="btn" data-do="another">Enter another code</button>`
+        : message(character('rock'), 'Finding the game…');
+    render(app, `<main data-key="start">${screen}</main>`);
     return;
   }
-  if (!state) return;
   if (!state.me) {
     document.body.dataset.tone = '';
     render(app, `<main data-key="join">${join()}</main>`);
@@ -199,28 +240,37 @@ function draw() {
 
 app.addEventListener('submit', (event) => {
   event.preventDefault();
-  net.send('join', { name: event.target.elements.name.value });
+  const { code: typed, name } = event.target.elements;
+  if (typed) {
+    if (cleanCode(typed.value).length === 4) goTo(cleanCode(typed.value));
+    else toast('The code has four letters.');
+    return;
+  }
+  asking = true;
+  phone.update({ name: name.value.slice(0, 40), ask: Date.now() }).catch((error) => { asking = false; failed(error); });
+  draw();
 });
 
 app.addEventListener('click', (event) => {
   const target = event.target.closest('[data-do]');
   if (!target) return;
-  if (target.dataset.do === 'reload') location.reload();
+  if (target.dataset.do === 'another') goTo('');
   if (target.dataset.do === 'rename') document.querySelector('#name').value = randomName();
-  if (target.dataset.do === 'pick') {
-    navigator.vibrate?.(15);
-    net.send('pick', { picks: [target.dataset.action] });
-  }
+  if (target.dataset.do === 'pick') choose(0, target.dataset.action);
+  if (target.dataset.do === 'enqueue' && openSlot() >= 0) choose(openSlot(), target.dataset.action);
   if (target.dataset.do === 'slot') {
     const slot = Number(target.dataset.slot);
     queue.slot = queue.slot === slot ? null : slot;
     draw();
   }
-  if (target.dataset.do === 'enqueue' && queue.key && openSlot() >= 0) {
-    navigator.vibrate?.(15);
-    queue.picks[openSlot()] = target.dataset.action;
-    queue.slot = null;
-    net.send('pick', { picks: queue.picks });
-    draw();
-  }
 });
+
+function goTo(room) {
+  const url = new URL(location.href);
+  url.search = '';
+  if (room) url.searchParams.set('room', room);
+  if (emulator) url.searchParams.set('emulator', '');
+  location.href = url;
+}
+
+begin();

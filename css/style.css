@@ -1,9 +1,9 @@
 /* Shared look: white paper, thick ink outlines, sticker colours. */
 
-@font-face { font-family: 'Patrick Hand'; src: url('/fonts/body-ext.woff2') format('woff2'); unicode-range: U+0100-02FF, U+1E00-1EFF; }
-@font-face { font-family: 'Patrick Hand'; src: url('/fonts/body.woff2') format('woff2'); unicode-range: U+0000-00FF, U+2000-206F, U+2190-2193, U+2212; }
-@font-face { font-family: 'Patrick Hand SC'; src: url('/fonts/caps-ext.woff2') format('woff2'); unicode-range: U+0100-02FF, U+1E00-1EFF; }
-@font-face { font-family: 'Patrick Hand SC'; src: url('/fonts/caps.woff2') format('woff2'); unicode-range: U+0000-00FF, U+2000-206F, U+2212; }
+@font-face { font-family: 'Patrick Hand'; src: url('../fonts/body-ext.woff2') format('woff2'); unicode-range: U+0100-02FF, U+1E00-1EFF; }
+@font-face { font-family: 'Patrick Hand'; src: url('../fonts/body.woff2') format('woff2'); unicode-range: U+0000-00FF, U+2000-206F, U+2190-2193, U+2212; }
+@font-face { font-family: 'Patrick Hand SC'; src: url('../fonts/caps-ext.woff2') format('woff2'); unicode-range: U+0100-02FF, U+1E00-1EFF; }
+@font-face { font-family: 'Patrick Hand SC'; src: url('../fonts/caps.woff2') format('woff2'); unicode-range: U+0000-00FF, U+2000-206F, U+2212; }
 
 :root {
   --ink: #2b2627;
@@ -68,8 +68,8 @@ ul { list-style: none; padding: 0; }
   padding: 10px 18px 12px; border-radius: 14px; background: var(--ink); color: #fff; font-size: 20px; transition: .25s;
 }
 #toast.show { transform: translate(-50%, 0); opacity: 1; }
-#lost { display: none; position: fixed; left: 50%; bottom: 20px; z-index: 20; transform: translateX(-50%); padding: 8px 16px 10px; border: 2.5px solid var(--ink); border-radius: 12px; background: var(--cream); font-size: 19px; white-space: nowrap; }
-.offline #lost { display: block; }
+#lost, #host-away { display: none; position: fixed; left: 50%; bottom: 20px; z-index: 20; transform: translateX(-50%); padding: 8px 16px 10px; border: 2.5px solid var(--ink); border-radius: 12px; background: var(--cream); font-size: 19px; white-space: nowrap; }
+.offline #lost, .host-away:not(.offline) #host-away { display: block; }
 
 @keyframes pop { 0% { transform: scale(.3); } 65% { transform: scale(1.18); } 100% { transform: scale(1); } }
 @keyframes shake { 0%, 100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(-14%) rotate(-7deg); } }

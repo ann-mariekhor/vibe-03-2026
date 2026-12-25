@@ -1,25 +1,135 @@
 import { asleep, avatar, boxes, character, crown, mystery } from './art.js';
-import { connect, esc, render, setTimer, timerHTML, toast } from './shared.js';
+import { VERSION, emulator, explain, now, randomCode, signIn, watchConnection } from './connection.js';
+import { Referee } from './referee.js';
+import { esc, render, setTimer, stayAwake, timerHTML, toast } from './shared.js';
 
 const app = document.querySelector('#app');
 let state = null;
 let people = new Map(); // id -> player
 let selected = null; // the first of two players to swap
-let address = 0; // which network address the QR code shows
 
-const net = connect({
-  query: `?role=host&${location.search.slice(1)}`,
-  onMessage(message) {
-    if (message.type === 'error') return toast(message.message);
-    if (message.type !== 'state') return;
-    state = message.state;
-    people = new Map(state.players.map((p) => [p.id, p]));
-    if (state.phase !== 'pairing') selected = null;
-    if (address >= state.joinUrls.length) address = 0;
-    setTimer(state);
-    draw();
-  },
-});
+let referee = null;
+let room = null; // this game's place in the database
+let code = '';
+
+// ---- Opening a room --------------------------------------------------------------------
+// The game runs here, in this browser. It is saved after every change, so a reload carries on.
+
+const SAVED = 'best-of-three-room';
+const saved = {
+  get() { try { return JSON.parse(localStorage.getItem(SAVED)); } catch { return null; } },
+  set(value) { try { localStorage.setItem(SAVED, JSON.stringify(value)); } catch { /* private mode */ } },
+  clear() { localStorage.removeItem(SAVED); },
+};
+
+function notice(title, text, action = '') {
+  render(app, `<main class="notice" data-key="notice">
+    <div class="trio">${character('rock')}${character('paper')}${character('scissors')}</div>
+    <h1>${title}</h1><p>${text}</p>${action}</main>`);
+}
+
+async function begin() {
+  notice('Best of Three', 'Connecting…');
+  // Two tabs running the same game would fight over it, so the second one waits.
+  await new Promise((resolve) => {
+    const hold = () => { resolve(); return new Promise(() => {}); };
+    navigator.locks.request('best-of-three-host', { ifAvailable: true }, (lock) => {
+      if (lock) return hold();
+      notice('Already open', 'The big screen is open in another tab. Close that one to use it here.');
+      navigator.locks.request('best-of-three-host', hold);
+      return null;
+    });
+  });
+  try {
+    const { db, uid } = await signIn();
+    const last = saved.get();
+    if (last && (await db.ref(`rooms/${last.code}/host`).get()).val() === uid) return enter(db, last.code, last);
+    notice('Best of Three', 'Open a lobby and let everyone join with their phone.', button('Open a lobby', 'open', { kind: 'main' }));
+    LOCAL.open = () => openRoom(db, uid).catch((error) => { console.error(error); toast(explain(error)); });
+  } catch (error) {
+    console.error(error);
+    notice('That didn’t work', explain(error));
+  }
+}
+
+async function openRoom(db, uid) {
+  LOCAL.open = () => {};
+  let fresh = randomCode();
+  while ((await db.ref(`rooms/${fresh}/host`).get()).exists()) fresh = randomCode();
+  await db.ref(`rooms/${fresh}`).set({ host: uid, version: VERSION, online: true });
+  enter(db, fresh, null);
+}
+
+function enter(db, roomCode, last) {
+  code = roomCode;
+  room = db.ref(`rooms/${code}`);
+  referee = new Referee({
+    saved: last,
+    now,
+    publish: (changes) => room.child('views').update(changes).catch(failed),
+    save: (game) => saved.set({ code, ...game }),
+    onState(next) {
+      state = next;
+      people = new Map(state.players.map((p) => [p.id, p]));
+      if (state.phase !== 'pairing') selected = null;
+      setTimer(state);
+      draw();
+    },
+  });
+  const follow = (path, handle) => {
+    const list = room.child(path);
+    list.on('child_added', (s) => handle(s.key, s.val()), failed);
+    list.on('child_changed', (s) => handle(s.key, s.val()));
+    list.on('child_removed', (s) => handle(s.key, null));
+  };
+  follow('phones', (uid, data) => referee.phone(uid, data));
+  follow('picks', (uid, data) => referee.pick(uid, data));
+  watchConnection(db, () => {
+    const online = room.child('online');
+    online.onDisconnect().set(false);
+    online.set(true).catch(failed);
+  });
+  const bots = Math.min(63, Number(new URLSearchParams(location.search).get('bots')) || 0);
+  if (bots) referee.addBots(bots);
+  referee.changed();
+  stayAwake();
+}
+
+function failed(error) {
+  console.error(error);
+  toast(explain(error));
+}
+
+async function closeRoom() {
+  referee.stop();
+  room.child('phones').off();
+  room.child('picks').off();
+  try {
+    await room.child('online').onDisconnect().cancel();
+    await room.remove();
+    saved.clear();
+    location.reload();
+  } catch (error) { failed(error); }
+}
+
+function joinLink() {
+  const url = new URL('./', location.href);
+  url.search = '';
+  url.searchParams.set('room', code);
+  if (emulator) url.searchParams.set('emulator', '');
+  return url;
+}
+
+const qrCodes = new Map();
+function qrCode(text) {
+  if (!qrCodes.has(text)) {
+    const qr = qrcode(0, 'M'); // smallest size that fits
+    qr.addData(text);
+    qr.make();
+    qrCodes.set(text, qr.createSvgTag({ scalable: true, margin: 0 }));
+  }
+  return qrCodes.get(text);
+}
 
 // ---- Small pieces ------------------------------------------------------------------
 
@@ -70,7 +180,7 @@ function lobby() {
   const active = state.players.length - bench.size;
   const max = state.config.maxPlayers;
   const odd = active % 2 === 1;
-  const url = state.joinUrls[address];
+  const link = joinLink();
 
   const chips = state.players.map((p) => {
     const resting = bench.has(p.id);
@@ -83,9 +193,6 @@ function lobby() {
       </div></li>`;
   }).join('');
 
-  const networks = state.joinUrls.length > 1
-    ? `<label class="network">Network <select data-change="address">${state.joinUrls.map((u, i) => `<option value="${i}" ${i === address ? 'selected' : ''}>${esc(u.replace('http://', ''))}</option>`).join('')}</select></label>` : '';
-
   const message = active < 2 ? 'You need at least two players to start.'
     : odd ? oddMessage(active)
       : `${plural(active, 'player')}, ${plural(active / 2, 'pair')}. Ready when you are.`;
@@ -94,10 +201,10 @@ function lobby() {
     <section class="join">
       <h1>Best of Three</h1>
       <div class="trio">${character('rock')}${character('paper')}${character('scissors')}</div>
-      <div class="qr"><img src="/qr.svg?i=${address}&u=${encodeURIComponent(url)}" alt="QR code to join the game"></div>
-      <p class="url">${esc(url.replace('http://', ''))}</p>
-      <p class="hint">Scan with your phone. Same Wi-Fi as this screen.</p>
-      ${networks}
+      <div class="qr" role="img" aria-label="QR code to join the game">${qrCode(link.href)}</div>
+      <p class="hint">Scan with your phone’s camera, or go to</p>
+      <p class="url">${esc((link.host + link.pathname).replace(/\/$/, ''))}</p>
+      <p class="code">Code <b>${code}</b></p>
     </section>
     <section class="people">
       <header>
@@ -113,7 +220,7 @@ function lobby() {
       ${state.blocked.length ? `<p class="blocked">Removed: ${state.blocked.map((p) => `<span data-key="${p.id}">${esc(p.name)} ${button('Let back in', 'unblock', { kind: 'small', id: p.id })}</span>`).join('')}</p>` : ''}
     </section>
   </main>
-  ${footer(message, `${odd && active > 2 ? button('Sit out someone at random', 'sitOutRandom', { kind: 'quiet' }) : ''}${button('Start game', 'start', { kind: 'main', disabled: odd || active < 2 })}`, odd && active > 1)}`;
+  ${footer(message, `${button('Close lobby', 'askClose', { kind: 'quiet' })}${odd && active > 2 ? button('Sit out someone at random', 'sitOutRandom', { kind: 'quiet' }) : ''}${button('Start game', 'start', { kind: 'main', disabled: odd || active < 2 })}`, odd && active > 1)}`;
 }
 
 // ---- Pairing ----------------------------------------------------------------------------
@@ -278,18 +385,25 @@ function ask(question, yes, then) {
   dialog.showModal();
 }
 
+function send(type, data) {
+  const problem = referee.act(type, data);
+  if (problem) toast(problem);
+}
+
 const LOCAL = {
-  fewer: () => net.send('setMaxPlayers', { value: state.config.maxPlayers - 1 }),
-  more: () => net.send('setMaxPlayers', { value: state.config.maxPlayers + 1 }),
+  fewer: () => send('setMaxPlayers', { value: state.config.maxPlayers - 1 }),
+  more: () => send('setMaxPlayers', { value: state.config.maxPlayers + 1 }),
   set(change) {
     const [setting, value] = change.split(':');
-    net.send('configure', { [setting]: setting === 'mode' ? value : Number(value) });
+    send('configure', { [setting]: setting === 'mode' ? value : Number(value) });
   },
-  askEnd: () => ask('End this game and send everyone back to the lobby?', 'End game', () => net.send('endGame')),
-  askRemove: (id) => ask(`Remove ${people.get(id).name}? They can’t rejoin this game.`, 'Remove', () => net.send('remove', { id })),
+  open() {},
+  askClose: () => ask('Close this lobby? Everyone leaves, and all names are deleted.', 'Close lobby', closeRoom),
+  askEnd: () => ask('End this game and send everyone back to the lobby?', 'End game', () => send('endGame')),
+  askRemove: (id) => ask(`Remove ${people.get(id).name}? They can’t rejoin this game.`, 'Remove', () => send('remove', { id })),
   select(id) {
     if (selected && selected !== id) {
-      net.send('swap', { a: selected, b: id });
+      send('swap', { a: selected, b: id });
       selected = null;
     } else {
       selected = selected === id ? null : id;
@@ -300,15 +414,11 @@ const LOCAL = {
 
 app.addEventListener('click', (event) => {
   const target = event.target.closest('[data-do]');
-  if (!target || !state) return;
+  if (!target) return;
   const { do: action, id } = target.dataset;
   if (selected && action !== 'select') selected = null;
   if (LOCAL[action]) LOCAL[action](id);
-  else net.send(action, id ? { id } : {});
+  else send(action, id ? { id } : {});
 });
 
-app.addEventListener('change', (event) => {
-  if (event.target.dataset.change !== 'address') return;
-  address = Number(event.target.value);
-  draw();
-});
+begin();
