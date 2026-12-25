@@ -28,6 +28,26 @@ const picked = (pair, id) => (pair.picks[id] ?? []).filter(Boolean).length;
 const lastRound = (game, pair) => (
   game.phase === 'reveal' && pair.last?.round === game.round ? pair.last : null);
 
+/** Every set so far, with the current one at the end. */
+function record(game) {
+  const { cast, sets, champion } = game.record;
+  const { phase, order, bench, pairs } = game;
+  const all = [...sets];
+  if (phase === 'pairing') {
+    const drawn = [];
+    for (let i = 0; i + 1 < order.length; i += 2) {
+      drawn.push({ a: order[i], b: order[i + 1], marks: [], rounds: [], winner: null, walkover: false });
+    }
+    const alone = order.length % 2 ? order.slice(-1) : [];
+    all.push({ pairs: drawn, byes: [...bench, ...alone] });
+  } else if (pairs.length) {
+    all.push({ pairs, byes: [...bench], live: true });
+  }
+  // Only finished rounds are in here. Picks still to be revealed stay out.
+  const tidy = ({ a, b, marks, rounds = [], winner, walkover }) => ({ a, b, marks, rounds, winner, walkover });
+  return { cast, champion, sets: all.map((set) => ({ ...set, pairs: set.pairs.map(tidy) })) };
+}
+
 export function hostView(game) {
   return {
     ...common(game),
@@ -48,6 +68,7 @@ export function hostView(game) {
     allDecided: game.pairs.length > 0 && game.allDecided(),
     survivors: game.survivors().length,
     blocked: [...game.blocked.values()],
+    record: record(game),
   };
 }
 

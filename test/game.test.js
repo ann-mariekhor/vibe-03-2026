@@ -193,6 +193,10 @@ test('settings change between sets, within limits', () => {
   assert.throws(() => game.configure({ secondsPerRound: '10' }), /whole number/);
   game.configure({ secondsPerQueue: 999 });
   assert.equal(game.config.secondsPerQueue, 60);
+  game.configure({ secondsPerQueue: 1 });
+  assert.equal(game.config.secondsPerQueue, 3);
+  game.configure({ secondsPerQueue: 7 });
+  assert.equal(game.config.secondsPerQueue, 7);
   game.start();
   game.startRound();
   assert.equal(game.deadline, 20_000);

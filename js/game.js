@@ -22,6 +22,7 @@ export class Game {
     this.players = new Map(); // id -> player
     this.blocked = new Map(); // token -> { id, name, avatar }
     this.turn = 0; // counts picking phases and never restarts, so late picks are easy to spot
+    this.record = { cast: {}, sets: [], champion: null }; // the bracket and statistics of the latest game
     this.toLobby();
     if (saved) this.restore(saved);
   }
@@ -43,6 +44,7 @@ export class Game {
   playerView(token) { return playerView(this, token); }
 
   toLobby() {
+    this.archive(); // a game that was ended early still has a bracket
     for (const p of this.players.values()) {
       if (p.state === 'removed') this.players.delete(p.id);
       else Object.assign(p, { state: 'in', byes: 0 });
@@ -57,6 +59,12 @@ export class Game {
     this.pairs = [];
     this.champion = null;
     this.deadline = null;
+  }
+
+  /** Moves the current set into the record. */
+  archive() {
+    if (this.pairs?.length) this.record.sets.push({ pairs: this.pairs, byes: [...this.bench] });
+    this.pairs = [];
   }
 
   // ---- Joining -------------------------------------------------------------
@@ -250,6 +258,9 @@ export class Game {
     this.phase = 'pairing';
     this.setNo = 1;
     this.order = this.shuffled(ids);
+    // Names are copied, so the bracket still works after someone has been removed.
+    const cast = Object.fromEntries([...this.players.values()].map((p) => [p.id, { name: p.name, avatar: p.avatar }]));
+    this.record = { cast, sets: [], champion: null };
   }
 
   backToLobby() {
@@ -286,6 +297,7 @@ export class Game {
           b: this.order[i + 1],
           marks: [], // winner id of each round that counted
           picks: {}, // id -> list of actions, one per beat
+          rounds: [], // every round played: { a, b, winner }
           last: null, // how the latest round went
           winner: null,
           walkover: false,
@@ -317,19 +329,21 @@ export class Game {
       }
     }
     const through = this.survivors();
+    this.archive();
     if (through.length === 0) return this.toLobby();
     if (through.length === 1) return this.crown(through[0]);
     this.setNo++;
     this.round = 0;
-    this.pairs = [];
     this.bench = new Set();
-    this.order = this.shuffled(through);
+    // Neighbours in the bracket meet next. The first draw was random, so this is too.
+    this.order = through;
     this.phase = 'pairing';
   }
 
   crown(id) {
     this.phase = 'champion';
     this.champion = id;
+    this.record.champion = id;
     this.deadline = null;
   }
 
@@ -348,7 +362,9 @@ export class Game {
   }
 
   survivors() {
-    return [...this.pairs.map((pair) => pair.winner).filter(Boolean), ...this.bench];
+    // The bench goes first: with an odd number the last one has no partner, and that
+    // should not be someone who has just sat out.
+    return [...this.bench, ...this.pairs.map((pair) => pair.winner).filter(Boolean)];
   }
 
   /** True while a queue plays itself out and the host has nothing to press. */
@@ -394,6 +410,7 @@ export class Game {
       const side = judge(a, b);
       const winner = side && pair[side];
       pair.last = { round: this.round, a, b, winner };
+      (pair.rounds ??= []).push({ a, b, winner });
       if (!winner) continue; // a draw does not use up one of the rounds
       pair.marks.push(winner);
       if (pair.marks.filter((id) => id === winner).length >= winsNeeded) pair.winner = winner;

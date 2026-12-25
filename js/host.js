@@ -1,12 +1,14 @@
 import { asleep, avatar, boxes, character, crown, mystery } from './art.js';
 import { VERSION, emulator, explain, now, randomCode, signIn, watchConnection } from './connection.js';
 import { Referee } from './referee.js';
+import { bracketScreen, matchDetails, statsScreen } from './scoreboard.js';
 import { esc, render, setTimer, stayAwake, timerHTML, toast } from './shared.js';
 
 const app = document.querySelector('#app');
 let state = null;
 let people = new Map(); // id -> player
 let selected = null; // the first of two players to swap
+let tab = 'game'; // game | bracket | stats
 
 let referee = null;
 let room = null; // this game's place in the database
@@ -143,8 +145,19 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const setName = () => (state.isFinal ? 'The final' : `Set ${state.setNo}`);
 const oddMessage = (n) => `${n} is an odd number. Sit someone out or remove someone to start.`;
 
+/** Only once there is something to look at: a game under way, or the last one. */
+const hasRecord = () => state.record.sets.length > 0;
+
+function tabs() {
+  if (!hasRecord()) return '';
+  const names = { game: state.phase === 'lobby' ? 'Lobby' : 'Game', bracket: 'Bracket', stats: 'Stats' };
+  return `<nav class="switch" aria-label="Views">${Object.entries(names).map(([name, label]) => (
+    `<button class="btn" data-do="tab" data-id="${name}" aria-pressed="${tab === name}">${label}</button>`)).join('')}</nav>`;
+}
+
 function footer(message, buttons, warn = false) {
-  return `<footer><p class="${warn ? 'warn' : ''}">${message}</p><div class="row">${buttons}</div></footer>`;
+  if (tab !== 'game' && state.phase === 'pairing' && !warn) message = ''; // it is about the pairs on the Game tab
+  return `<footer>${tabs()}<p class="${warn ? 'warn' : ''}">${message}</p><div class="row">${buttons}</div></footer>`;
 }
 
 const endButton = () => button('End game', 'askEnd', { kind: 'quiet' });
@@ -172,7 +185,7 @@ function settings() {
     <div class="switch" role="group" aria-label="How to play">${choice('live', 'One by one')}${choice('queue', 'Queue')}</div>
     ${stepper(rounds === 1 ? 'One round' : `Best of ${rounds}`, 'roundsPerSet', rounds, { step: 2, min: 1, max: 9, name: 'Rounds per set', note: 'per set' })}
     ${stepper(`${seconds} seconds`, queue ? 'secondsPerQueue' : 'secondsPerRound', seconds, {
-      step: 5, min: 5, max: 60, name: 'Seconds to pick', note: !queue ? 'per pick' : rounds === 1 ? 'for the pick' : `for all ${rounds} picks` })}
+      step: 1, min: 3, max: 60, name: 'Seconds to pick', note: !queue ? 'per pick' : rounds === 1 ? 'for the pick' : `for all ${rounds} picks` })}
   </div>`;
 }
 
@@ -200,7 +213,7 @@ function lobby() {
     : odd ? oddMessage(active)
       : `${plural(active, 'player')}, ${plural(active / 2, 'pair')}. Ready when you are.`;
 
-  return `<main class="lobby" data-key="lobby">
+  return [`<main class="lobby" data-key="lobby">
     <section class="join">
       <h1>Best of Three</h1>
       <div class="trio">${character('rock')}${character('paper')}${character('scissors')}</div>
@@ -222,8 +235,7 @@ function lobby() {
       <ul class="chips">${chips || '<li class="empty" data-key="empty">Nobody here yet. Players show up as they join.</li>'}</ul>
       ${state.blocked.length ? `<p class="blocked">Removed: ${state.blocked.map((p) => `<span data-key="${p.id}">${esc(p.name)} ${button('Let back in', 'unblock', { kind: 'small', id: p.id })}</span>`).join('')}</p>` : ''}
     </section>
-  </main>
-  ${footer(message, `${button('Close lobby', 'askClose', { kind: 'quiet' })}${odd && active > 2 ? button('Sit out someone at random', 'sitOutRandom', { kind: 'quiet' }) : ''}${button('Start game', 'start', { kind: 'main', disabled: odd || active < 2 })}`, odd && active > 1)}`;
+  </main>`, footer(message, `${button('Close lobby', 'askClose', { kind: 'quiet' })}${odd && active > 2 ? button('Sit out someone at random', 'sitOutRandom', { kind: 'quiet' }) : ''}${button('Start game', 'start', { kind: 'main', disabled: odd || active < 2 })}`, odd && active > 1)];
 }
 
 // ---- Pairing ----------------------------------------------------------------------------
@@ -252,16 +264,15 @@ function pairing() {
     : order.length < 2 ? 'You need at least two players in this set.'
       : selected ? `Now click who ${esc(people.get(selected).name)} should swap with.`
         : 'Click two players to swap them, or shuffle everyone.';
-  return `<main class="stage" data-key="pairing${state.setNo}">
+  return [`<main class="stage" data-key="pairing${state.setNo}">
     <header class="top"><h1>${setName()}</h1><p>${state.isFinal ? 'One pair left. Winner takes it all.' : `${plural(order.length + bench.length, 'player')}${state.setNo > 1 ? ' left' : ''}. Here is who plays who.`}</p>${settings()}</header>
     <ul class="board" style="${grid(cards.length)}">${cards.join('')}</ul>
     ${bench.length ? `<section class="bench"><h2>Sitting out, straight into the next set</h2><div class="row">${bench.map((id) => seat(id, true)).join('')}</div></section>` : ''}
-  </main>
-  ${footer(message, `
+  </main>`, footer(message, `
     ${state.setNo === 1 ? button('Back to lobby', 'backToLobby', { kind: 'quiet' }) : endButton()}
     ${button('Shuffle', 'shuffle', { kind: 'quiet' })}
     ${odd && order.length > 2 ? button('Sit out someone at random', 'sitOutRandom', { kind: 'quiet' }) : ''}
-    ${button(state.config.mode === 'queue' ? 'Start picking' : 'Start round 1', 'startRound', { kind: 'main', disabled: odd || order.length < 2 })}`, odd)}`;
+    ${button(state.config.mode === 'queue' ? 'Start picking' : 'Start round 1', 'startRound', { kind: 'main', disabled: odd || order.length < 2 })}`, odd)];
 }
 
 // ---- Playing ------------------------------------------------------------------------------
@@ -353,29 +364,39 @@ function board() {
       buttons = button(survivors === 2 ? 'On to the final' : `On to set ${state.setNo + 1}`, 'nextSet', { kind: 'main' });
     }
   }
-  return `<main class="stage" data-key="board${state.setNo}">
+  return [`<main class="stage" data-key="board${state.setNo}">
     <header class="top"><h1>${setName()}</h1><p>${title}</p>${status}</header>
     <ul class="board" style="${grid(pairs.length)}">${cards}</ul>
     ${state.bench.length ? `<p class="resting-line">Sitting out: ${state.bench.map((id) => esc(people.get(id).name)).join(', ')}</p>` : ''}
-  </main>${footer(message, `${endButton()}${buttons}`)}`;
+  </main>`, footer(message, `${endButton()}${buttons}`)];
 }
 
 function champion() {
   const { champion: winner } = state;
   const confetti = Array.from({ length: 60 }, (_, i) => (
     `<i style="left:${(i * 37) % 100}%;--delay:${-((i * 53) % 60) / 10}s;--spin:${(i % 2 ? 1 : -1) * (300 + ((i * 71) % 400))}deg;--c:var(--confetti-${i % 5})"></i>`)).join('');
-  return `<main class="champion" data-key="champion">
+  return [`<main class="champion" data-key="champion">
     <div class="confetti" aria-hidden="true">${confetti}</div>
     <div class="winner">${crown()}${avatar(winner.avatar, 'happy')}</div>
     <p>The champion is</p>
     <h1>${esc(winner.name)}</h1>
-  </main>${footer('Everyone stays in the lobby for the next game.', button('Play again', 'endGame', { kind: 'main' }))}`;
+  </main>`, footer('Everyone stays in the lobby for the next game.', button('Play again', 'endGame', { kind: 'main' }))];
+}
+
+let openMatch = null;
+
+function showMatch() {
+  document.querySelector('#match-details').innerHTML = matchDetails(state.record, openMatch);
 }
 
 function draw() {
   const screens = { lobby, pairing, champion };
   document.body.dataset.phase = state.phase;
-  render(app, (screens[state.phase] ?? board)());
+  if (!hasRecord()) tab = 'game';
+  const [main, foot] = (screens[state.phase] ?? board)();
+  const view = { bracket: bracketScreen, stats: statsScreen }[tab];
+  render(app, (view ? view(state) : main) + foot);
+  if (openMatch) showMatch(); // keeps up while the match is still being played
 }
 
 // ---- Clicks -----------------------------------------------------------------------------------
@@ -388,7 +409,11 @@ function ask(question, yes, then) {
   dialog.showModal();
 }
 
+// These move the game along, so show it even if the bracket was open.
+const BACK_TO_GAME = ['start', 'backToLobby', 'startRound', 'nextSet', 'endGame'];
+
 function send(type, data) {
+  if (BACK_TO_GAME.includes(type)) tab = 'game';
   const problem = referee.act(type, data);
   if (problem) toast(problem);
 }
@@ -401,6 +426,14 @@ const LOCAL = {
     send('configure', { [setting]: setting === 'mode' ? value : Number(value) });
   },
   open() {},
+  tab(name) { tab = name; draw(); },
+  match(id) {
+    const dialog = document.querySelector('#match');
+    openMatch = id;
+    showMatch();
+    dialog.onclose = () => { openMatch = null; };
+    dialog.showModal();
+  },
   askClose: () => ask('Close this lobby? Everyone leaves, and all names are deleted.', 'Close lobby', closeRoom),
   askEnd: () => ask('End this game and send everyone back to the lobby?', 'End game', () => send('endGame')),
   askRemove: (id) => ask(`Remove ${people.get(id).name}? They can’t rejoin this game.`, 'Remove', () => send('remove', { id })),
@@ -415,13 +448,38 @@ const LOCAL = {
   },
 };
 
-app.addEventListener('click', (event) => {
-  const target = event.target.closest('[data-do]');
-  if (!target) return;
+function press(target) {
   const { do: action, id } = target.dataset;
   if (selected && action !== 'select') selected = null;
   if (LOCAL[action]) LOCAL[action](id);
   else send(action, id ? { id } : {});
+}
+
+let held = false; // a + or − was held down, so letting go is not another click
+
+app.addEventListener('click', (event) => {
+  const target = event.target.closest('[data-do]');
+  if (target && !held) press(target);
+});
+
+app.addEventListener('pointerdown', (event) => {
+  const target = event.target.closest('.btn.round');
+  held = false;
+  if (!target || event.button !== 0) return;
+  let repeat;
+  const delay = setTimeout(() => {
+    held = true;
+    repeat = setInterval(() => {
+      if (target.isConnected && !target.disabled) press(target);
+      else clearInterval(repeat);
+    }, 90);
+  }, 450);
+  const stop = () => {
+    clearTimeout(delay);
+    clearInterval(repeat);
+    setTimeout(() => { held = false; });
+  };
+  for (const type of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(type, stop, { once: true });
 });
 
 begin();

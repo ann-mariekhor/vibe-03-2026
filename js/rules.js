@@ -12,7 +12,7 @@ export const DEFAULT_CONFIG = {
 };
 export const MODES = ['live', 'queue'];
 export const ROUND_LIMIT = 9;
-export const SECONDS = { min: 5, max: 60 };
+export const SECONDS = { min: 3, max: 60 };
 export const PLAYER_LIMIT = 64;
 export const AVATARS = 24;
 

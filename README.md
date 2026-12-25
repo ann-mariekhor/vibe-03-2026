@@ -22,14 +22,20 @@ To try it alone, add `?bots=7` to the big screen's address for seven pretend pla
 - **Pairing:** pairs are drawn at random. Click two players to swap them, or shuffle everyone.
 - **Round:** a few seconds to pick on the phone. All picks are revealed together on the big screen.
 - **Set:** best of three by default, so first to two wins goes through.
-- **Next set:** the winners are paired up again until one champion is left.
+- **Next set:** neighbours in the bracket meet, until one champion is left. The first draw is random, so who meets who later is too. The host can still swap or shuffle.
+
+The big screen has three tabs once a game starts. They stay available in the lobby until the next game.
+
+- **Game:** the pairs and the round being played.
+- **Bracket:** the whole knockout, with the champion's path in green. Click a name to see that match round by round.
+- **Stats:** a leaderboard, and how often rock, paper and scissors get picked and win.
 
 Two ways to play:
 
 - **One by one:** one pick per round. The host starts every round.
 - **Queue:** everyone lines up all their picks for the set at once. The big screen then plays them out by itself.
 
-The host can switch between them, and change the rounds per set (1 to 9, odd numbers only) and the seconds to pick (5 to 60), in the lobby and before every set.
+The host can switch between them, and change the rounds per set (1 to 9, odd numbers only) and the seconds to pick (3 to 60), in the lobby and before every set. Hold + or − to change them quickly.
 
 House rules:
 
@@ -61,6 +67,8 @@ Plain HTML, CSS and JavaScript with no build step. GitHub Pages serves the files
 | `host.html`, `js/host.js` | The big screen |
 | `index.html`, `js/play.js` | The phone |
 | `js/game.js`, `js/rules.js` | Tournament rules. No browser code |
+| `js/bracket.js`, `js/stats.js` | Where everything goes in the bracket, and the numbers. No browser code |
+| `js/scoreboard.js` | Draws the Bracket and Stats tabs |
 | `js/views.js` | What each screen may see |
 | `js/referee.js` | Runs the game in the host's browser and decides what each phone gets |
 | `js/connection.js` | Firebase sign-in, shared clock and room codes |
