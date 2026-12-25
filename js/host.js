@@ -45,7 +45,11 @@ async function begin() {
     const last = saved.get();
     if (last && (await db.ref(`rooms/${last.code}/host`).get()).val() === uid) return enter(db, last.code, last);
     notice('Best of Three', 'Open a lobby and let everyone join with their phone.', button('Open a lobby', 'open', { kind: 'main' }));
-    LOCAL.open = () => openRoom(db, uid).catch((error) => { console.error(error); toast(explain(error)); });
+    const open = () => {
+      LOCAL.open = () => {}; // one room per click, but let them try again if it fails
+      openRoom(db, uid).catch((error) => { failed(error); LOCAL.open = open; });
+    };
+    LOCAL.open = open;
   } catch (error) {
     console.error(error);
     notice('That didn’t work', explain(error));
@@ -53,7 +57,6 @@ async function begin() {
 }
 
 async function openRoom(db, uid) {
-  LOCAL.open = () => {};
   let fresh = randomCode();
   while ((await db.ref(`rooms/${fresh}/host`).get()).exists()) fresh = randomCode();
   await db.ref(`rooms/${fresh}`).set({ host: uid, version: VERSION, online: true });
